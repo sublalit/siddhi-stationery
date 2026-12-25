@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import {
   Home,
@@ -31,11 +31,14 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  FileSpreadsheet,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 import {
   getTodaySalesStats,
   getDailyLedgerHistory,
+  getDailyLedgerExportRecords,
   closeDayEndLedger,
   checkPendingDayClosings,
   setOpeningCashBalance,
@@ -47,25 +50,36 @@ import RecordExpenseModal from '@/components/sales/RecordExpenseModal';
 import EditExpenseModal from '@/components/sales/EditExpenseModal';
 import BackdatedCloseModal from '@/components/sales/BackdatedCloseModal';
 import MonthYearPicker from '@/components/sales/MonthYearPicker';
+import ExportPeriodPicker, {
+  getExportPeriodDisplayLabel,
+  type ExportPeriodOptionValue,
+} from '@/components/sales/ExportPeriodPicker';
 import {
   TableSkeleton,
   PETTY_CASH_SKELETON_COLUMNS,
   CLOSING_HISTORY_SKELETON_COLUMNS,
 } from '@/components/sales/TableSkeleton';
+import {
+  computeMonthlyLedgerTotals,
+  exportDayEndHistoryToExcel,
+  exportDayEndHistoryToPdf,
+  exportDayEndAnnualHistoryToExcel,
+  exportDayEndAnnualHistoryToPdf,
+} from '@/lib/exportDayEndHistory';
 
 const HISTORY_MONTHS = [
-  { value: 1, label: 'Jan' },
-  { value: 2, label: 'Feb' },
-  { value: 3, label: 'Mar' },
-  { value: 4, label: 'Apr' },
-  { value: 5, label: 'May' },
-  { value: 6, label: 'Jun' },
-  { value: 7, label: 'Jul' },
-  { value: 8, label: 'Aug' },
-  { value: 9, label: 'Sep' },
-  { value: 10, label: 'Oct' },
-  { value: 11, label: 'Nov' },
-  { value: 12, label: 'Dec' },
+  { value: 1, label: 'Jan', fullLabel: 'January' },
+  { value: 2, label: 'Feb', fullLabel: 'February' },
+  { value: 3, label: 'Mar', fullLabel: 'March' },
+  { value: 4, label: 'Apr', fullLabel: 'April' },
+  { value: 5, label: 'May', fullLabel: 'May' },
+  { value: 6, label: 'Jun', fullLabel: 'June' },
+  { value: 7, label: 'Jul', fullLabel: 'July' },
+  { value: 8, label: 'Aug', fullLabel: 'August' },
+  { value: 9, label: 'Sep', fullLabel: 'September' },
+  { value: 10, label: 'Oct', fullLabel: 'October' },
+  { value: 11, label: 'Nov', fullLabel: 'November' },
+  { value: 12, label: 'Dec', fullLabel: 'December' },
 ] as const;
 
 const HISTORY_START_YEAR = 2026;
@@ -77,6 +91,17 @@ function getHistoryYearOptions() {
     years.push(year);
   }
   return years;
+}
+
+function getFinancialStartYearOptions() {
+  const now = new Date();
+  const currentFyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const minFyStart = Math.min(HISTORY_START_YEAR - 1, currentFyStart); // includes FY 2025-26
+  const startYears: number[] = [];
+  for (let fy = minFyStart; fy <= currentFyStart; fy++) {
+    startYears.push(fy);
+  }
+  return startYears;
 }
 
 export default function DailySalesPage() {
@@ -101,6 +126,20 @@ export default function DailySalesPage() {
   const [history, setHistory] = useState<any[]>([]);
   const [historyMonth, setHistoryMonth] = useState(() => new Date().getMonth() + 1);
   const [historyYear, setHistoryYear] = useState(() => new Date().getFullYear());
+
+  const selectedHistoryMonth = HISTORY_MONTHS.find((m) => m.value === historyMonth);
+
+  const monthlyTotals = useMemo(() => computeMonthlyLedgerTotals(history), [history]);
+  const [exportPeriod, setExportPeriod] = useState<ExportPeriodOptionValue>({
+    kind: 'CURRENT_MONTH',
+  });
+  const [exportingFormat, setExportingFormat] = useState<'excel' | 'pdf' | null>(null);
+  const [exportStatus, setExportStatus] = useState<{
+    tone: 'loading' | 'success' | 'info';
+    text: string;
+  } | null>(null);
+  const historyYears = useMemo(() => getHistoryYearOptions(), []);
+  const financialStartYears = useMemo(() => getFinancialStartYearOptions(), []);
   const [pendingDays, setPendingDays] = useState<any[]>([]);
   const [selectedPendingDay, setSelectedPendingDay] = useState<any | null>(null);
   const [isBackdatedModalOpen, setIsBackdatedModalOpen] = useState(false);
@@ -366,6 +405,108 @@ export default function DailySalesPage() {
       }));
     }
   };
+
+  const handleExportHistory = async (format: 'excel' | 'pdf') => {
+    if (exportingFormat !== null) return;
+    if (exportPeriod.kind === 'CURRENT_MONTH' && (loading || history.length === 0)) return;
+
+    const monthLabel = selectedHistoryMonth?.fullLabel ?? String(historyMonth);
+    const periodLabel = getExportPeriodDisplayLabel(exportPeriod, monthLabel, historyYear);
+    const formatLabel = format === 'excel' ? 'Excel' : 'PDF';
+
+    try {
+      setExportingFormat(format);
+      setClosingErrorMsg(null);
+
+      if (exportPeriod.kind === 'CURRENT_MONTH') {
+        setExportStatus({
+          tone: 'loading',
+          text: `Preparing ${formatLabel} (${history.length} record${history.length === 1 ? '' : 's'})...`,
+        });
+        // Brief yield so React renders the loading indicator before synchronous export generation
+        await new Promise((resolve) => setTimeout(resolve, 120));
+
+        if (format === 'excel') {
+          await exportDayEndHistoryToExcel({
+            records: history,
+            monthLabel,
+            year: historyYear,
+          });
+        } else {
+          await exportDayEndHistoryToPdf({
+            records: history,
+            monthLabel,
+            year: historyYear,
+          });
+        }
+
+        setExportStatus({
+          tone: 'success',
+          text: `Exported ${history.length} closing record${history.length === 1 ? '' : 's'} for ${monthLabel} ${historyYear} (${formatLabel}).`,
+        });
+        return;
+      }
+
+      // Full-year / Financial-year export: always fetch fresh complete range from backend
+      setExportStatus({
+        tone: 'loading',
+        text: `Fetching all closing records for ${periodLabel}...`,
+      });
+
+      const res = await getDailyLedgerExportRecords(exportPeriod, role);
+      if (!res.success) {
+        setExportStatus(null);
+        setClosingErrorMsg(res.error || `Failed to fetch closing records for ${periodLabel}`);
+        return;
+      }
+
+      if (res.count === 0) {
+        setExportStatus({
+          tone: 'info',
+          text: `No day-end closing records found for ${periodLabel}.`,
+        });
+        return;
+      }
+
+      setExportStatus({
+        tone: 'loading',
+        text: `Generating ${formatLabel} for ${periodLabel} (${res.count} record${res.count === 1 ? '' : 's'})...`,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
+      if (format === 'excel') {
+        await exportDayEndAnnualHistoryToExcel({
+          records: res.records,
+          period: exportPeriod,
+        });
+      } else {
+        await exportDayEndAnnualHistoryToPdf({
+          records: res.records,
+          period: exportPeriod,
+        });
+      }
+
+      setExportStatus({
+        tone: 'success',
+        text: `Exported ${res.count} closing record${res.count === 1 ? '' : 's'} for ${periodLabel} (${formatLabel}).`,
+      });
+    } catch (err: unknown) {
+      setExportStatus(null);
+      const message =
+        err instanceof Error ? err.message : `Failed to export ${format.toUpperCase()} report`;
+      setClosingErrorMsg(message);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const isCurrentMonthExportEmpty =
+    exportPeriod.kind === 'CURRENT_MONTH' && (loading || history.length === 0);
+  const selectedExportLabel = getExportPeriodDisplayLabel(
+    exportPeriod,
+    selectedHistoryMonth?.fullLabel ?? String(historyMonth),
+    historyYear
+  );
 
   // RBAC Guard: Strictly block STAFF from accessing this dashboard
   if (isStaff) {
@@ -1116,19 +1257,90 @@ export default function DailySalesPage() {
               Permanent chronological ledger snapshots. Historical records cannot be modified or deleted.
             </p>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
             <MonthYearPicker
               month={historyMonth}
               year={historyYear}
-              years={getHistoryYearOptions()}
+              years={historyYears}
               onMonthChange={setHistoryMonth}
               onYearChange={setHistoryYear}
             />
-            <span className="text-xs font-semibold text-slate-400 whitespace-nowrap">
+            <ExportPeriodPicker
+              value={exportPeriod}
+              currentMonthLabel={selectedHistoryMonth?.fullLabel ?? String(historyMonth)}
+              currentYear={historyYear}
+              years={historyYears}
+              financialStartYears={financialStartYears}
+              disabled={exportingFormat !== null}
+              onChange={(next) => {
+                setExportPeriod(next);
+                setExportStatus(null);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => handleExportHistory('excel')}
+              disabled={isCurrentMonthExportEmpty || exportingFormat !== null}
+              className="inline-flex items-center gap-1.5 bg-white border border-gray-200 shadow-sm rounded-md px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white disabled:hover:text-gray-700 disabled:hover:border-gray-200"
+              title={
+                isCurrentMonthExportEmpty
+                  ? 'No closing records available to export for the selected month'
+                  : `Export ${selectedExportLabel} to Excel`
+              }
+            >
+              {exportingFormat === 'excel' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+              )}
+              <span>{exportingFormat === 'excel' ? 'Exporting...' : 'Export Excel'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportHistory('pdf')}
+              disabled={isCurrentMonthExportEmpty || exportingFormat !== null}
+              className="inline-flex items-center gap-1.5 bg-white border border-gray-200 shadow-sm rounded-md px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-rose-50 hover:text-rose-800 hover:border-rose-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white disabled:hover:text-gray-700 disabled:hover:border-gray-200"
+              title={
+                isCurrentMonthExportEmpty
+                  ? 'No closing records available to export for the selected month'
+                  : `Export ${selectedExportLabel} to PDF`
+              }
+            >
+              {exportingFormat === 'pdf' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600" />
+              ) : (
+                <FileText className="w-3.5 h-3.5 text-rose-600" />
+              )}
+              <span>{exportingFormat === 'pdf' ? 'Exporting...' : 'Export PDF'}</span>
+            </button>
+            <span className="text-xs font-semibold text-slate-400 whitespace-nowrap sm:ml-1">
               {history.length} total closing records
             </span>
           </div>
         </div>
+
+        {exportStatus && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`mx-6 sm:mx-8 px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+              exportStatus.tone === 'loading'
+                ? 'bg-sky-50 border-sky-200 text-sky-800'
+                : exportStatus.tone === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+            }`}
+          >
+            {exportStatus.tone === 'loading' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : exportStatus.tone === 'success' ? (
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{exportStatus.text}</span>
+          </div>
+        )}
 
         {loading ? (
           <TableSkeleton
@@ -1139,10 +1351,10 @@ export default function DailySalesPage() {
         ) : history.length === 0 ? (
           <div className="text-center py-12 text-slate-400 text-sm">
             No day-end closings recorded for{' '}
-            {HISTORY_MONTHS.find((m) => m.value === historyMonth)?.label} {historyYear}.
+            {selectedHistoryMonth?.fullLabel} {historyYear}.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto rounded-b-3xl">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50/70 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-bold">
@@ -1326,8 +1538,8 @@ export default function DailySalesPage() {
                                                     isVoid
                                                       ? 'bg-slate-100 text-slate-500 border border-slate-200'
                                                       : isCash
-                                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                                      : 'bg-cyan-100 text-cyan-800 border border-cyan-200'
+                                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                                      : 'bg-purple-100 text-purple-800 border border-purple-300'
                                                   }`}
                                                 >
                                                   {isCash ? <Banknote className="w-2.5 h-2.5" /> : <QrCode className="w-2.5 h-2.5" />}
@@ -1414,6 +1626,42 @@ export default function DailySalesPage() {
                   );
                 })}
               </tbody>
+              <tfoot>
+                <tr className="bg-slate-50/95 border-t-2 border-slate-200 text-xs">
+                  <td className="py-4 px-6 whitespace-nowrap">
+                    <div className="flex flex-col">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-900">
+                        Monthly Total
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {selectedHistoryMonth?.fullLabel} {historyYear}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="py-4 px-4 text-slate-400 font-medium">—</td>
+                  <td className="py-4 px-4 font-extrabold text-slate-900 text-sm whitespace-nowrap">
+                    ₹{monthlyTotals.cashSales.toFixed(2)}
+                  </td>
+                  <td className="py-4 px-4 whitespace-nowrap">
+                    <span className="inline-block px-2 py-0.5 rounded-md font-extrabold text-rose-700 bg-rose-50 border border-rose-200 text-xs">
+                      -₹{monthlyTotals.expenses.toFixed(2)}
+                    </span>
+                  </td>
+                  <td className="py-4 px-4 text-slate-400 font-medium bg-emerald-50/20">—</td>
+                  <td className="py-4 px-4 font-extrabold text-[#0284c7] text-sm whitespace-nowrap">
+                    ₹{monthlyTotals.upi.toFixed(2)}
+                  </td>
+                  <td className="py-4 px-4 font-black text-slate-950 text-sm whitespace-nowrap">
+                    ₹{monthlyTotals.revenue.toFixed(2)}
+                  </td>
+                  <td
+                    colSpan={4}
+                    className="py-4 px-6 text-right text-[11px] font-semibold text-slate-500 whitespace-nowrap"
+                  >
+                    {history.length} {history.length === 1 ? 'closing record' : 'closing records'}
+                  </td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}

@@ -15,12 +15,14 @@ import {
   Zap,
   CalendarCheck,
   Lock,
+  ClipboardList,
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 
 const navItems = [
   { name: 'Dashboard', href: '/', icon: LayoutDashboard },
   { name: 'Quick Sale', href: '/quick-sale', icon: Zap, badge: 'Fast' },
+  { name: 'Need List', href: '/need-list', icon: ClipboardList },
   { name: 'Day-End Closing', href: '/daily-sales', icon: CalendarCheck, adminOnly: true },
   { name: 'Products', href: '/products', icon: Package },
   { name: 'Categories', href: '/categories', icon: FolderTree },
@@ -97,6 +99,7 @@ export default function Sidebar() {
         {[
           { name: 'Dashboard', href: '/', icon: LayoutDashboard },
           { name: 'Quick Sale', href: '/quick-sale', icon: Zap },
+          { name: 'Need List', href: '/need-list', icon: ClipboardList },
           { name: 'Invoices', href: '/invoices', icon: FileText },
           { name: 'Scanner', href: '/scanner', icon: ScanLine },
           { name: 'Products', href: '/products', icon: Package },
@@ -107,7 +110,7 @@ export default function Sidebar() {
             <Link
               key={item.name}
               href={item.href}
-              className={`flex flex-col items-center justify-center py-1 px-2.5 rounded-xl transition-all ${
+              className={`flex flex-col items-center justify-center py-1 px-1.5 sm:px-2.5 rounded-xl transition-all ${
                 isActive ? 'text-[#00aeef] font-bold' : 'hover:text-white'
               }`}
             >

@@ -234,3 +234,23 @@ model QuickNotePreset {
 
   @@unique([text, isDemo])
 }
+
+enum NeedPriority {
+  NORMAL
+  URGENT
+}
+
+model NeedItem {
+  id           String       @id @default(cuid())
+  itemName     String
+  quantityUnit String
+  categoryNote String?
+  priority     NeedPriority @default(NORMAL)
+  isPurchased  Boolean      @default(false)
+  productId    String?
+  isDemo       Boolean      @default(false)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([isDemo, isPurchased, priority, createdAt])
+}

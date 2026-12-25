@@ -36,17 +36,18 @@ export interface IDashboardStats {
 export async function getDashboardStats(): Promise<IDashboardStats> {
   try {
     const scope = await getScopeWhere();
-    const products = await prisma.product.findMany({
-      where: scope,
-      include: { category: true },
-    });
-
-    const categories = await prisma.category.findMany({ where: scope });
-    const logs = await prisma.inventoryLog.findMany({
-      where: scope,
-      orderBy: { timestamp: 'desc' },
-      take: 10,
-    });
+    const [products, categories, logs] = await Promise.all([
+      prisma.product.findMany({
+        where: scope,
+        include: { category: true },
+      }),
+      prisma.category.findMany({ where: scope }),
+      prisma.inventoryLog.findMany({
+        where: scope,
+        orderBy: { timestamp: 'desc' },
+        take: 10,
+      }),
+    ]);
 
     let totalProducts = products.length;
     let totalValue = 0;

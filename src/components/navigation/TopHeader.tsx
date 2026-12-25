@@ -18,6 +18,7 @@ import {
   LogOut,
   Zap,
   CalendarCheck,
+  ClipboardList,
 } from 'lucide-react';
 
 import { useAuth, UserRole } from '@/lib/authContext';
@@ -26,6 +27,7 @@ import UserAvatar from '@/components/navigation/UserAvatar';
 const mobileNavItems = [
   { name: 'Dashboard', href: '/', icon: LayoutDashboard },
   { name: 'Quick Sale', href: '/quick-sale', icon: Zap },
+  { name: 'Need List', href: '/need-list', icon: ClipboardList },
   { name: 'Day-End Closing', href: '/daily-sales', icon: CalendarCheck },
   { name: 'Products', href: '/products', icon: Package },
   { name: 'Categories', href: '/categories', icon: FolderTree },

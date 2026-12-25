@@ -37,7 +37,7 @@ interface QuickSaleFormProps {
   showRecentFeed?: boolean;
 }
 
-const COMMON_PRESETS = [10, 20, 50, 100, 200, 500];
+const COMMON_PRESETS = [5, 10, 20, 50, 100, 200, 500];
 
 const INITIAL_FALLBACK_PRESETS: QuickNotePresetItem[] = [
   { id: 'def-1', text: 'Photocopy / Xerox', order: 0 },
@@ -84,7 +84,7 @@ function PaymentBadge3D({ mode, isVoid, isFlipping }: PaymentBadge3DProps) {
       >
         {/* Front Face: Green CASH */}
         <div
-          className="absolute inset-0 flex items-center justify-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-200 select-none shadow-2xs"
+          className="absolute inset-0 flex items-center justify-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 select-none shadow-2xs"
           style={{
             backfaceVisibility: 'hidden',
             WebkitBackfaceVisibility: 'hidden',
@@ -94,16 +94,16 @@ function PaymentBadge3D({ mode, isVoid, isFlipping }: PaymentBadge3DProps) {
           <span>CASH</span>
         </div>
 
-        {/* Back Face: Blue UPI (pre-rotated by 180deg so it displays upright at 180deg) */}
+        {/* Back Face: Purple UPI (pre-rotated by 180deg so it displays upright at 180deg) */}
         <div
-          className="absolute inset-0 flex items-center justify-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] bg-cyan-100 text-cyan-800 border border-cyan-200 select-none shadow-2xs"
+          className="absolute inset-0 flex items-center justify-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] bg-purple-100 text-purple-800 border border-purple-300 select-none shadow-2xs"
           style={{
             backfaceVisibility: 'hidden',
             WebkitBackfaceVisibility: 'hidden',
             transform: 'rotateY(180deg)',
           }}
         >
-          <QrCode className="w-3 h-3 shrink-0 text-cyan-700" />
+          <QrCode className="w-3 h-3 shrink-0 text-purple-700" />
           <span>UPI</span>
         </div>
       </div>
@@ -582,7 +582,7 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
                 </button>
               ))}
               <div className="h-6 w-px bg-slate-200 mx-1 self-center" />
-              {[10, 50, 100].map((addVal) => (
+              {[5, 10, 20, 50, 100].map((addVal) => (
                 <button
                   key={`add-${addVal}`}
                   type="button"

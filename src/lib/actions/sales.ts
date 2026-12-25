@@ -584,6 +584,21 @@ function getMonthBounds(year: number, month: number) {
   return { start, end };
 }
 
+function getExportRangeBounds(range: DailyLedgerExportRange) {
+  if (range.kind === 'CALENDAR_YEAR') {
+    const start = new Date(range.year, 0, 1, 0, 0, 0, 0);
+    const end = new Date(range.year, 11, 31, 23, 59, 59, 999);
+    return { start, end };
+  }
+  const start = new Date(range.startYear, 3, 1, 0, 0, 0, 0);
+  const end = new Date(range.startYear + 1, 2, 31, 23, 59, 59, 999);
+  return { start, end };
+}
+
+export type DailyLedgerExportRange =
+  | { kind: 'CALENDAR_YEAR'; year: number }
+  | { kind: 'FINANCIAL_YEAR'; startYear: number };
+
 /**
  * Phase 3: Fetch today's total CASH, UPI, EXPENSES, and OPENING BALANCE
  * Formula: Net Cash in Drawer = (Opening Cash + Total Cash Sales) - Total Expenses
@@ -1004,6 +1019,64 @@ export async function getDailyLedgerHistory(
     console.error('getDailyLedgerHistory error:', error);
     if (error.message?.includes('403')) throw error;
     return [];
+  }
+}
+
+/**
+ * Fetch all read-only DailyLedger closing records for a full calendar year
+ * or Indian financial year (Apr–Mar) in chronological order for Excel/PDF export.
+ * RBAC Guard: Strictly blocks STAFF from accessing this server action.
+ */
+export async function getDailyLedgerExportRecords(
+  range: DailyLedgerExportRange,
+  userRole?: string
+) {
+  if (userRole === 'STAFF' || userRole === 'Staff') {
+    throw new Error('403 Forbidden: Staff role cannot export Daily Ledger records.');
+  }
+
+  try {
+    if (range.kind === 'CALENDAR_YEAR') {
+      if (!Number.isInteger(range.year) || range.year < 2000 || range.year > 2100) {
+        return { success: false as const, records: [], count: 0, error: 'Invalid calendar year selected.' };
+      }
+    } else if (range.kind === 'FINANCIAL_YEAR') {
+      if (!Number.isInteger(range.startYear) || range.startYear < 2000 || range.startYear > 2099) {
+        return { success: false as const, records: [], count: 0, error: 'Invalid financial year selected.' };
+      }
+    } else {
+      return { success: false as const, records: [], count: 0, error: 'Invalid export period.' };
+    }
+
+    const { start, end } = getExportRangeBounds(range);
+    const scope = await getScopeWhere();
+
+    const records = await prisma.dailyLedger.findMany({
+      where: {
+        ...scope,
+        date: {
+          gte: start,
+          lte: end,
+        },
+      },
+      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+    });
+
+    return {
+      success: true as const,
+      records,
+      count: records.length,
+    };
+  } catch (error: unknown) {
+    console.error('getDailyLedgerExportRecords error:', error);
+    const message = error instanceof Error ? error.message : 'Failed to fetch ledger export records';
+    if (message.includes('403')) throw error;
+    return {
+      success: false as const,
+      records: [],
+      count: 0,
+      error: message,
+    };
   }
 }
 
