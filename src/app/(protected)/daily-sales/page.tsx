@@ -565,9 +565,9 @@ export default function DailySalesPage() {
   const cashVariance = stats ? manualCashNum - stats.netExpectedCash : 0;
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto">
+    <div className="w-full max-w-7xl min-w-0 mx-auto space-y-6 sm:space-y-8 overflow-x-clip">
       {/* Breadcrumb Navigation */}
-      <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-medium">
         <Home className="w-3.5 h-3.5 text-slate-400" />
         <Link href="/" className="hover:text-slate-800 transition-colors">
           Dashboard
@@ -584,15 +584,15 @@ export default function DailySalesPage() {
               key={missedDay.dateKey}
               className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-red-600 via-rose-600 to-red-700 text-white shadow-lg shadow-red-700/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-red-400/40"
             >
-              <div className="flex items-start gap-3">
+              <div className="flex items-start gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-sm flex items-center justify-center shrink-0 mt-0.5">
                   <AlertTriangle className="w-6 h-6 text-white animate-pulse" />
                 </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-black tracking-tight flex items-center gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black tracking-tight flex flex-wrap items-center gap-2 break-words">
                     ⚠️ You have missed a Day-End Close for {missedDay.formattedDate}.
                   </h3>
-                  <p className="text-xs text-red-100 mt-0.5 leading-relaxed">
+                  <p className="text-xs text-red-100 mt-0.5 leading-relaxed break-words">
                     This past day has <strong>{missedDay.transactionCount} counter sales</strong> (Cash: ₹{missedDay.totalCash.toFixed(2)}, UPI: ₹{missedDay.totalUPI.toFixed(2)}, Expenses: ₹{missedDay.totalExpenses.toFixed(2)}) without a finalized ledger entry. Please close it first to keep audit books accurate.
                   </p>
                 </div>
@@ -625,46 +625,46 @@ export default function DailySalesPage() {
       />
 
       {/* Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 min-w-0">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight break-words">
               Daily Sales, Expenses & EOD Closing
             </h1>
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-cyan-50 border border-cyan-200 text-[#0284c7]">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-cyan-50 border border-cyan-200 text-[#0284c7] shrink-0">
               <ShieldCheck className="w-3.5 h-3.5" />
               {role} View
             </span>
           </div>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+          <p className="text-xs sm:text-sm text-slate-500 mt-1 break-words">
             Reconcile opening cash float, counter sales, petty cash payouts, and execute time-locked day closing.
           </p>
         </div>
 
         {/* Action Buttons: Red "Record Expense", Quick Sale, and Refresh */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto shrink-0">
           <button
             onClick={() => setIsExpenseModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-rose-600 via-red-600 to-rose-700 hover:from-rose-500 hover:to-red-500 text-white text-xs font-bold transition-all shadow-sm shadow-rose-700/25 active:scale-95 cursor-pointer"
+            className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-rose-600 via-red-600 to-rose-700 hover:from-rose-500 hover:to-red-500 text-white text-xs font-bold transition-all shadow-sm shadow-rose-700/25 active:scale-95 cursor-pointer whitespace-nowrap"
           >
-            <TrendingDown className="w-4 h-4" />
+            <TrendingDown className="w-4 h-4 shrink-0" />
             <span>Record Expense</span>
           </button>
 
           <button
             onClick={() => setShowQuickSaleDrawer(!showQuickSaleDrawer)}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 transition-all active:scale-95"
+            className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 transition-all active:scale-95 whitespace-nowrap"
           >
-            <Zap className="w-4 h-4 text-[#00aeef]" />
+            <Zap className="w-4 h-4 text-[#00aeef] shrink-0" />
             <span>{showQuickSaleDrawer ? 'Hide Quick Sale' : '+ Log Quick Sale'}</span>
           </button>
 
           <button
             onClick={fetchData}
             disabled={loading}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm active:scale-95 disabled:opacity-50"
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm active:scale-95 disabled:opacity-50 whitespace-nowrap"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
@@ -720,28 +720,28 @@ export default function DailySalesPage() {
       )}
 
       {/* PROMPT 2 PHASE 1: OPENING CASH DRAWER BALANCE BAR */}
-      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+      <div className="w-full min-w-0 bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
             <Banknote className="w-5 h-5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-700">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-700 break-words">
                 Opening Cash Drawer Float (Start of Day)
               </span>
-              <span className="text-[10px] bg-slate-100 text-slate-600 font-mono px-2 py-0.5 rounded">
+              <span className="text-[10px] bg-slate-100 text-slate-600 font-mono px-2 py-0.5 rounded shrink-0">
                 Current: ₹{(stats?.openingBalance || 0).toFixed(2)}
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Initial float change in drawer. Factored into Net Cash: <code className="text-slate-700 font-mono font-bold">(Opening + Cash Sales) - Expenses</code>
+            <p className="text-[11px] text-slate-500 mt-0.5 break-words">
+              Initial float change in drawer. Factored into Net Cash: <code className="text-slate-700 font-mono font-bold break-words">(Opening + Cash Sales) - Expenses</code>
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative w-36 sm:w-44">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto shrink-0">
+          <div className="relative w-full sm:w-44">
             <span className="absolute inset-y-0 left-3 flex items-center text-slate-400 font-bold text-xs">
               ₹
             </span>
@@ -759,7 +759,7 @@ export default function DailySalesPage() {
           <button
             onClick={handleSaveOpeningBalance}
             disabled={savingOpeningBalance || stats?.isClosed}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
+            className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
           >
             <Save className="w-3.5 h-3.5 text-cyan-400" />
             <span>{savingOpeningBalance ? 'Saving...' : 'Set Float'}</span>
@@ -768,18 +768,18 @@ export default function DailySalesPage() {
       </div>
 
       {/* Live Stats Cards: Opening Float, Cash Sales, Expenses, Net Cash in Drawer, UPI, Total */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 w-full min-w-0">
         {/* Card 1: Opening Balance Float */}
-        <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-sm relative overflow-hidden group hover:border-amber-300 transition-colors">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="min-w-0 w-full bg-white rounded-2xl p-4 border border-slate-200/90 shadow-sm relative overflow-hidden group hover:border-amber-300 transition-colors">
+          <div className="flex items-center justify-between text-slate-500 mb-2 gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
               Opening Float
             </span>
-            <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
               <Banknote className="w-3.5 h-3.5" />
             </div>
           </div>
-          <div className="text-xl font-black text-slate-900 tracking-tight">
+          <div className="text-xl font-black text-slate-900 tracking-tight break-words">
             ₹{stats ? stats.openingBalance.toFixed(2) : '0.00'}
           </div>
           <div className="mt-2 text-[10px] text-slate-400 border-t border-slate-100 pt-1.5">
@@ -788,16 +788,16 @@ export default function DailySalesPage() {
         </div>
 
         {/* Card 2: Today's Cash Sales */}
-        <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-sm relative overflow-hidden group hover:border-emerald-300 transition-colors">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="min-w-0 w-full bg-white rounded-2xl p-4 border border-slate-200/90 shadow-sm relative overflow-hidden group hover:border-emerald-300 transition-colors">
+          <div className="flex items-center justify-between text-slate-500 mb-2 gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
               Cash Sales
             </span>
-            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
               <Banknote className="w-3.5 h-3.5" />
             </div>
           </div>
-          <div className="text-xl font-black text-emerald-800 tracking-tight">
+          <div className="text-xl font-black text-emerald-800 tracking-tight break-words">
             +₹{stats ? stats.totalCash.toFixed(2) : '0.00'}
           </div>
           <div className="mt-2 text-[10px] text-slate-400 border-t border-slate-100 pt-1.5">
@@ -806,16 +806,16 @@ export default function DailySalesPage() {
         </div>
 
         {/* Card 3: Today's Expenses (Petty Cash) in Red */}
-        <div className="bg-white rounded-2xl p-4 border border-rose-200 shadow-sm relative overflow-hidden group hover:border-rose-400 transition-colors bg-gradient-to-b from-rose-50/30 to-white">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="min-w-0 w-full bg-white rounded-2xl p-4 border border-rose-200 shadow-sm relative overflow-hidden group hover:border-rose-400 transition-colors bg-gradient-to-b from-rose-50/30 to-white">
+          <div className="flex items-center justify-between text-slate-500 mb-2 gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700">
               Total Expenses
             </span>
-            <div className="w-7 h-7 rounded-lg bg-rose-100 text-rose-600 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
               <TrendingDown className="w-3.5 h-3.5" />
             </div>
           </div>
-          <div className="text-xl font-black text-rose-600 tracking-tight">
+          <div className="text-xl font-black text-rose-600 tracking-tight break-words">
             -₹{stats ? stats.totalExpenses.toFixed(2) : '0.00'}
           </div>
           <div className="mt-2 text-[10px] text-rose-600/80 border-t border-rose-100 pt-1.5 flex items-center justify-between">
@@ -830,16 +830,16 @@ export default function DailySalesPage() {
         </div>
 
         {/* Card 4: Net Cash in Drawer (Formula: Opening + Cash - Expenses) */}
-        <div className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white rounded-2xl p-4 shadow-md shadow-emerald-800/20 relative overflow-hidden">
-          <div className="flex items-center justify-between text-emerald-100 mb-2">
+        <div className="min-w-0 w-full bg-gradient-to-br from-emerald-600 to-teal-700 text-white rounded-2xl p-4 shadow-md shadow-emerald-800/20 relative overflow-hidden">
+          <div className="flex items-center justify-between text-emerald-100 mb-2 gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-100">
               Net Cash in Drawer
             </span>
-            <div className="w-7 h-7 rounded-lg bg-white/20 text-white flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-white/20 text-white flex items-center justify-center shrink-0">
               <Banknote className="w-3.5 h-3.5" />
             </div>
           </div>
-          <div className="text-xl font-black text-white tracking-tight">
+          <div className="text-xl font-black text-white tracking-tight break-words">
             ₹{stats ? stats.netExpectedCash.toFixed(2) : '0.00'}
           </div>
           <div className="mt-2 text-[10px] text-emerald-100/90 border-t border-white/20 pt-1.5">
@@ -848,16 +848,16 @@ export default function DailySalesPage() {
         </div>
 
         {/* Card 5: Today's UPI Total */}
-        <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-sm relative overflow-hidden group hover:border-cyan-300 transition-colors">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="min-w-0 w-full bg-white rounded-2xl p-4 border border-slate-200/90 shadow-sm relative overflow-hidden group hover:border-cyan-300 transition-colors">
+          <div className="flex items-center justify-between text-slate-500 mb-2 gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
               UPI Total (Bank)
             </span>
-            <div className="w-7 h-7 rounded-lg bg-cyan-50 text-[#00aeef] flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-cyan-50 text-[#00aeef] flex items-center justify-center shrink-0">
               <QrCode className="w-3.5 h-3.5" />
             </div>
           </div>
-          <div className="text-xl font-black text-slate-900 tracking-tight">
+          <div className="text-xl font-black text-slate-900 tracking-tight break-words">
             ₹{stats ? stats.totalUPI.toFixed(2) : '0.00'}
           </div>
           <div className="mt-2 text-[10px] text-slate-400 border-t border-slate-100 pt-1.5">
@@ -866,16 +866,16 @@ export default function DailySalesPage() {
         </div>
 
         {/* Card 6: Total Revenue */}
-        <div className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-sm relative overflow-hidden group hover:border-purple-300 transition-colors">
-          <div className="flex items-center justify-between text-slate-500 mb-2">
+        <div className="min-w-0 w-full bg-white rounded-2xl p-4 border border-slate-200/90 shadow-sm relative overflow-hidden group hover:border-purple-300 transition-colors">
+          <div className="flex items-center justify-between text-slate-500 mb-2 gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
               Total Revenue
             </span>
-            <div className="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
               <TrendingUp className="w-3.5 h-3.5" />
             </div>
           </div>
-          <div className="text-xl font-black text-purple-950 tracking-tight">
+          <div className="text-xl font-black text-purple-950 tracking-tight break-words">
             ₹{stats ? stats.totalSales.toFixed(2) : '0.00'}
           </div>
           <div className="mt-2 text-[10px] text-slate-400 border-t border-slate-100 pt-1.5 flex items-center justify-between">
@@ -890,24 +890,24 @@ export default function DailySalesPage() {
       </div>
 
       {/* Day-End Closing Action Section */}
-      <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm overflow-hidden">
-        <div className="border-b border-slate-200 bg-slate-50/70 px-6 sm:px-8 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
+      <div className="w-full min-w-0 bg-white rounded-3xl border border-slate-200/90 shadow-sm overflow-hidden">
+        <div className="border-b border-slate-200 bg-slate-50/70 px-4 sm:px-8 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
             <h2 className="text-lg font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-              <CalendarCheck className="w-5 h-5 text-[#00aeef]" />
-              Day-End Closing (EOD) Register
+              <CalendarCheck className="w-5 h-5 text-[#00aeef] shrink-0" />
+              <span>Day-End Closing (EOD) Register</span>
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 break-words">
               Commit day-end totals to the permanent ledger after verifying cash drawer and merchant settlement
             </p>
           </div>
 
           {/* Mode Switcher Tabs */}
-          <div className="flex items-center p-1 bg-slate-200/80 rounded-xl text-xs font-bold">
+          <div className="flex flex-wrap sm:flex-nowrap items-center p-1 bg-slate-200/80 rounded-xl text-xs font-bold w-full sm:w-auto shrink-0">
             <button
               type="button"
               onClick={() => setActiveClosingTab('AUTO')}
-              className={`px-3.5 py-1.5 rounded-lg transition-all ${
+              className={`flex-1 sm:flex-none px-3.5 py-1.5 rounded-lg transition-all ${
                 activeClosingTab === 'AUTO'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -918,7 +918,7 @@ export default function DailySalesPage() {
             <button
               type="button"
               onClick={() => setActiveClosingTab('MANUAL')}
-              className={`px-3.5 py-1.5 rounded-lg transition-all ${
+              className={`flex-1 sm:flex-none px-3.5 py-1.5 rounded-lg transition-all ${
                 activeClosingTab === 'MANUAL'
                   ? 'bg-white text-[#0284c7] shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -929,7 +929,7 @@ export default function DailySalesPage() {
           </div>
         </div>
 
-        <div className="p-6 sm:p-8">
+        <div className="p-4 sm:p-8">
           {activeClosingTab === 'AUTO' ? (
             /* OPTION A: AUTO TOTALS */
             <div className="max-w-2xl space-y-6">
@@ -1020,7 +1020,7 @@ export default function DailySalesPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {/* Manual Cash Input */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center justify-between">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600 flex flex-wrap items-center justify-between gap-1">
                     <span>Actual Cash in Drawer (₹)</span>
                     <span className="text-[10px] text-emerald-700 font-bold">
                       Expected Net: ₹{stats ? stats.netExpectedCash.toFixed(2) : '0.00'}
@@ -1045,7 +1045,7 @@ export default function DailySalesPage() {
 
                 {/* Manual UPI Input */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center justify-between">
+                  <label className="text-xs font-bold uppercase tracking-wider text-slate-600 flex flex-wrap items-center justify-between gap-1">
                     <span>Actual UPI Total (Merchant App ₹)</span>
                     <span className="text-[10px] text-slate-400">
                       System: ₹{stats ? stats.totalUPI.toFixed(2) : '0.00'}
@@ -1120,32 +1120,32 @@ export default function DailySalesPage() {
       </div>
 
       {/* PROMPT 2 PHASE 2: PETTY CASH CONTROLS (EDITABLE BUT TIME-LOCKED) */}
-      <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm overflow-hidden space-y-4">
-        <div className="p-6 sm:p-8 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
+      <div className="w-full min-w-0 bg-white rounded-3xl border border-slate-200/90 shadow-sm overflow-hidden space-y-4">
+        <div className="p-4 sm:p-8 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-                <Receipt className="w-5 h-5 text-rose-600" />
-                Today's Petty Cash Vouchers ({stats?.expenses?.length || 0})
+                <Receipt className="w-5 h-5 text-rose-600 shrink-0" />
+                <span>Today's Petty Cash Vouchers ({stats?.expenses?.length || 0})</span>
               </h2>
               {stats?.isClosed ? (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
                   <Lock className="w-3 h-3 text-slate-500" />
                   Locked (Day Closed)
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
                   <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                   Editable (Open Day)
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 break-words">
               Cash outflows deducted from the drawer today. Vouchers become permanently locked once Day-End Close is executed.
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <div className="text-xs font-black text-rose-600 bg-rose-50 px-3 py-1.5 rounded-xl border border-rose-200">
               Total Outflow: -₹{stats ? stats.totalExpenses.toFixed(2) : '0.00'}
             </div>
@@ -1239,25 +1239,25 @@ export default function DailySalesPage() {
       </div>
 
       {/* PROMPT 2 PHASE 3: IMMUTABLE DAY-END HISTORY TABLE */}
-      <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm space-y-4">
-        <div className="p-6 sm:p-8 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2.5">
+      <div className="w-full min-w-0 bg-white rounded-3xl border border-slate-200/90 shadow-sm space-y-4">
+        <div className="p-4 sm:p-8 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-lg font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-                <CalendarCheck className="w-5 h-5 text-slate-700" />
-                Day-End Closing History
+                <CalendarCheck className="w-5 h-5 text-slate-700 shrink-0" />
+                <span>Day-End Closing History</span>
               </h2>
               {/* IMMUTABLE AUDIT TRAIL BADGE */}
-              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-slate-900 text-white tracking-wide">
+              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-slate-900 text-white tracking-wide shrink-0">
                 <Lock className="w-2.5 h-2.5 text-cyan-400" />
                 Immutable Audit Trail (Read-Only)
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 break-words">
               Permanent chronological ledger snapshots. Historical records cannot be modified or deleted.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
             <MonthYearPicker
               month={historyMonth}
               year={historyYear}
@@ -1323,7 +1323,7 @@ export default function DailySalesPage() {
           <div
             role="status"
             aria-live="polite"
-            className={`mx-6 sm:mx-8 px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+            className={`mx-4 sm:mx-8 px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
               exportStatus.tone === 'loading'
                 ? 'bg-sky-50 border-sky-200 text-sky-800'
                 : exportStatus.tone === 'success'

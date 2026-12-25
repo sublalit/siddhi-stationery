@@ -27,9 +27,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <AuthProvider>
       <TopHeader />
-      <div className="flex flex-1">
+      <div className="flex flex-1 w-full max-w-full min-w-0 overflow-x-clip">
         <Sidebar />
-        <main className="flex-1 flex flex-col min-w-0 p-3 sm:p-6 lg:p-8 bg-slate-50 pb-20 md:pb-8">
+        <main className="flex-1 flex flex-col w-full max-w-full min-w-0 overflow-x-clip p-3 sm:p-6 lg:p-8 bg-slate-50 pb-20 md:pb-8">
           {children}
         </main>
       </div>
