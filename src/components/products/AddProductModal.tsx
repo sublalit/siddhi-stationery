@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { X, PackagePlus, Upload } from 'lucide-react';
+
+const emptySubscribe = () => () => { };
 
 interface AddProductModalProps {
   isOpen: boolean;
@@ -37,6 +39,11 @@ export default function AddProductModal({
     isCustomPrinting: false,
   });
   const [loading, setLoading] = useState(false);
+  const isMounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
   const [optimizingImage, setOptimizingImage] = useState(false);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -88,26 +95,31 @@ export default function AddProductModal({
   }, [initialData, categories, vendors, isOpen]);
 
   useEffect(() => {
-    if (!imageFile) return;
-    const objectUrl = URL.createObjectURL(imageFile);
-    setPreviewUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [imageFile]);
+    if (!previewUrl || !previewUrl.startsWith('blob:')) return;
+    return () => {
+      URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
-  if (!isOpen) return null;
+  if (!isOpen || !isMounted) return null;
+
+  const activePreviewUrl = previewUrl || formData.imageUrl;
 
   const applyImageFile = (file?: File | null) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       setUploadError('Please choose an image file (JPEG, PNG, GIF, or WebP).');
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
       setUploadError('Image must be 5MB or smaller.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
     setUploadError('');
     setImageFile(file);
+    setPreviewUrl(URL.createObjectURL(file));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -143,7 +155,7 @@ export default function AddProductModal({
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div className="bg-white rounded-2xl max-w-xl w-full p-4 sm:p-6 shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-150 my-auto max-h-[90vh] overflow-y-auto">
-        
+
         {/* Header */}
         <div className="flex items-center justify-between pb-4 border-b border-slate-100">
           <div className="flex items-center gap-2">
@@ -306,8 +318,14 @@ export default function AddProductModal({
           </div>
 
           <div>
-            <label className="block font-semibold text-slate-700 mb-1">Product Image</label>
+            <label
+              htmlFor="product-image-upload"
+              className="block font-semibold text-slate-700 mb-1"
+            >
+              Product Image
+            </label>
             <input
+              id="product-image-upload"
               ref={fileInputRef}
               type="file"
               accept="image/*"
@@ -317,6 +335,7 @@ export default function AddProductModal({
             <div
               role="button"
               tabIndex={0}
+              aria-label="Upload product image"
               onClick={() => fileInputRef.current?.click()}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -345,21 +364,22 @@ export default function AddProductModal({
                 setDragActive(false);
                 applyImageFile(e.dataTransfer.files?.[0]);
               }}
-              className={`w-full rounded-xl border-2 border-dashed px-4 py-6 text-center cursor-pointer transition-colors ${
-                dragActive
+              className={`w-full rounded-xl border-2 border-dashed px-4 py-6 text-center cursor-pointer transition-colors ${dragActive
                   ? 'border-[#00aeef] bg-cyan-50'
                   : 'border-slate-200 hover:border-[#00aeef] hover:bg-slate-50'
-              }`}
+                }`}
             >
               <Upload className="w-6 h-6 mx-auto mb-2 text-[#00aeef]" />
               <p className="font-semibold text-slate-700">Drag and drop an image here</p>
-              <p className="text-slate-500 mt-1">or click to browse — converted to WebP, max 800px (JPEG, PNG, GIF, WebP · 5MB)</p>
+              <p className="text-slate-500 mt-1">
+                or click to browse — converted to WebP, max 800px (JPEG, PNG, GIF, WebP · 5MB)
+              </p>
             </div>
-            {(previewUrl || formData.imageUrl) && (
+            {activePreviewUrl && (
               <div className="mt-3 flex items-center gap-3">
                 <div className="relative w-16 h-16 shrink-0">
                   <img
-                    src={previewUrl || formData.imageUrl}
+                    src={activePreviewUrl}
                     alt="Selected product"
                     className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-slate-100"
                   />
