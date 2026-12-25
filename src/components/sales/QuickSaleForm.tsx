@@ -18,6 +18,9 @@ import {
   CornerDownLeft,
   Trash2,
   ArrowLeftRight,
+  Phone,
+  MessageCircle,
+  Search,
 } from 'lucide-react';
 import {
   createQuickTransaction,
@@ -29,8 +32,19 @@ import {
   togglePaymentMode,
   QuickNotePresetItem,
   PaymentModeType,
+  UdharFilterType,
 } from '@/lib/actions/sales';
 import { useAuth } from '@/lib/authContext';
+import SettleUdharModal from '@/components/sales/SettleUdharModal';
+import {
+  buildCallHref,
+  buildWhatsAppReminderUrl,
+  getTotalBillAmount,
+  getTotalReceivedAmount,
+  isValidIndianMobile,
+  normalizeIndianMobile,
+  type UdharTransactionLike,
+} from '@/lib/udharHelpers';
 
 interface QuickSaleFormProps {
   onTransactionSaved?: () => void;
@@ -115,8 +129,21 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
   const { role } = useAuth();
   const [amount, setAmount] = useState<string>('');
   const [note, setNote] = useState<string>('');
+  const [isPartialPayment, setIsPartialPayment] = useState<boolean>(false);
+  const [receivedNow, setReceivedNow] = useState<string>('');
+  const [customerName, setCustomerName] = useState<string>('');
+  const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [recentFilter, setRecentFilter] = useState<UdharFilterType>('ALL');
+  const [recentSearch, setRecentSearch] = useState<string>('');
+  const [settlingTx, setSettlingTx] = useState<UdharTransactionLike | null>(null);
   const [submittingMode, setSubmittingMode] = useState<PaymentModeType | null>(null);
-  const [lastSuccess, setLastSuccess] = useState<{ amount: number; mode: PaymentModeType } | null>(null);
+  const [lastSuccess, setLastSuccess] = useState<{
+    totalAmount: number;
+    receivedAmount: number;
+    pendingAmount: number;
+    mode: PaymentModeType;
+    customerName?: string;
+  } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
   const [loadingRecent, setLoadingRecent] = useState<boolean>(false);
@@ -154,11 +181,15 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
     }
   };
 
-  // Load recent transactions for fast counter verification
-  const loadRecent = async () => {
+  // Load recent transactions for fast counter verification (respects Udhar filter + search)
+  const loadRecent = async (
+    filterOverride: UdharFilterType = recentFilter,
+    searchOverride: string = recentSearch
+  ) => {
     try {
       setLoadingRecent(true);
-      const data = await getRecentTransactions(10);
+      const limit = filterOverride === 'ALL' && !searchOverride.trim() ? 15 : 50;
+      const data = await getRecentTransactions(limit, filterOverride, searchOverride);
       setRecentTransactions(data);
     } catch (err) {
       console.error('Failed to load recent transactions', err);
@@ -247,11 +278,20 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
 
 
   useEffect(() => {
-    loadRecent();
+    loadRecent('ALL', '');
     loadPresets();
     // Auto-focus amount on mount
     amountInputRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadRecent(recentFilter, recentSearch);
+    }, 180);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recentFilter, recentSearch]);
 
   // Handle outside click for autocomplete dropdown
   useEffect(() => {
@@ -402,8 +442,36 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
     const parsedAmount = parseFloat(amount);
 
     if (isNaN(parsedAmount) || parsedAmount <= 0) {
-      setErrorMessage('Please enter a valid amount greater than ₹0');
+      setErrorMessage('Please enter a valid total sale amount greater than ₹0');
       amountInputRef.current?.focus();
+      return;
+    }
+
+    let finalReceived = parsedAmount;
+    if (isPartialPayment) {
+      const parsedReceived = receivedNow.trim() === '' ? 0 : parseFloat(receivedNow);
+      if (isNaN(parsedReceived) || parsedReceived < 0) {
+        setErrorMessage('Amount received now must be ₹0 or greater');
+        return;
+      }
+      if (parsedReceived > parsedAmount) {
+        setErrorMessage('Amount received now cannot exceed the total sale amount');
+        return;
+      }
+      finalReceived = Number(parsedReceived.toFixed(2));
+    }
+
+    const pendingBalance = Number(Math.max(0, parsedAmount - finalReceived).toFixed(2));
+    const trimmedCustomer = customerName.trim();
+    const cleanedPhone = normalizeIndianMobile(customerPhone);
+
+    if (customerPhone.trim() && !isValidIndianMobile(cleanedPhone)) {
+      setErrorMessage('Customer mobile must be a valid 10-digit Indian number (digits only).');
+      return;
+    }
+
+    if (pendingBalance > 0 && !trimmedCustomer) {
+      setErrorMessage('Please enter the customer name for a partial / credit (udhar) sale.');
       return;
     }
 
@@ -413,6 +481,10 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
         amount: parsedAmount,
         paymentMode: mode,
         note: note.trim() || undefined,
+        isPartialPayment,
+        receivedAmount: isPartialPayment ? finalReceived : undefined,
+        customerName: trimmedCustomer || undefined,
+        customerPhone: cleanedPhone || undefined,
       });
 
       if (!res.success) {
@@ -421,14 +493,24 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
       }
 
       // Success feedback
-      setLastSuccess({ amount: parsedAmount, mode });
+      setLastSuccess({
+        totalAmount: Number(parsedAmount.toFixed(2)),
+        receivedAmount: finalReceived,
+        pendingAmount: pendingBalance,
+        mode,
+        customerName: trimmedCustomer || undefined,
+      });
       setAmount('');
       setNote('');
+      setIsPartialPayment(false);
+      setReceivedNow('');
+      setCustomerName('');
+      setCustomerPhone('');
 
-      // Auto-dismiss success alert after 3.5 seconds
+      // Auto-dismiss success alert after 4 seconds
       setTimeout(() => {
         setLastSuccess(null);
-      }, 3500);
+      }, 4000);
 
       // Refresh recent list
       loadRecent();
@@ -445,7 +527,7 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
 
   // Keyboard shortcut: Press Enter with shift or tab
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !isPartialPayment) {
       e.preventDefault();
       // Default Enter: If Shift is held, submit as UPI, else Cash
       if (e.shiftKey) {
@@ -455,6 +537,17 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
       }
     }
   };
+
+  const parsedTotalValue = parseFloat(amount) || 0;
+  const parsedReceivedValue =
+    isPartialPayment && receivedNow.trim() !== '' ? parseFloat(receivedNow) : 0;
+  const safeReceivedValue = isNaN(parsedReceivedValue) ? 0 : Math.max(0, parsedReceivedValue);
+  const calculatedPendingBalance =
+    isPartialPayment && parsedTotalValue > 0
+      ? Number(Math.max(0, parsedTotalValue - safeReceivedValue).toFixed(2))
+      : 0;
+  const isFullCreditEntry =
+    isPartialPayment && parsedTotalValue > 0 && safeReceivedValue === 0;
 
   const handlePresetClick = (presetAmount: number) => {
     setAmount(String(presetAmount));
@@ -505,13 +598,28 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
               <div className="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
                 <CheckCircle2 className="w-5 h-5" />
               </div>
-              <div className="flex-1">
-                <p className="text-sm font-bold">
-                  Recorded ₹{lastSuccess.amount.toFixed(2)} as {lastSuccess.mode}!
-                </p>
-                <p className="text-xs text-emerald-700">
-                  Successfully logged to database. Ready for next entry.
-                </p>
+              <div className="flex-1 min-w-0">
+                {lastSuccess.pendingAmount > 0 ? (
+                  <>
+                    <p className="text-sm font-bold break-words">
+                      Recorded ₹{lastSuccess.totalAmount.toFixed(2)} sale — ₹{lastSuccess.receivedAmount.toFixed(2)} received
+                      {lastSuccess.receivedAmount > 0 ? ` (${lastSuccess.mode})` : ''}, ₹{lastSuccess.pendingAmount.toFixed(2)} pending (Udhar)
+                      {lastSuccess.customerName ? ` for ${lastSuccess.customerName}` : ''}!
+                    </p>
+                    <p className="text-xs text-emerald-700">
+                      Only ₹{lastSuccess.receivedAmount.toFixed(2)} was added to drawer / UPI totals. Pending balance is tracked under Receivables.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm font-bold">
+                      Recorded ₹{lastSuccess.totalAmount.toFixed(2)} as {lastSuccess.mode}!
+                    </p>
+                    <p className="text-xs text-emerald-700">
+                      Successfully logged to database. Ready for next entry.
+                    </p>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -810,77 +918,317 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
           </div>
 
 
-          {/* Prominent Two Submit Action Buttons */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-            {/* CASH SUBMIT BUTTON */}
-            <button
-              type="button"
-              onClick={() => handleSubmit('CASH')}
-              disabled={submittingMode !== null}
-              className="group relative flex items-center justify-center gap-3 px-6 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-base sm:text-lg shadow-lg shadow-emerald-700/25 hover:shadow-emerald-700/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
-            >
-              {submittingMode === 'CASH' ? (
-                <Loader2 className="w-6 h-6 animate-spin" />
-              ) : (
-                <Banknote className="w-6 h-6 transition-transform group-hover:scale-110" />
-              )}
-              <div className="text-left">
-                <span className="block leading-none">Add as Cash</span>
-                <span className="text-[10px] font-normal text-emerald-100 opacity-90 leading-tight">
-                  Instant physical drawer entry
+          {/* Partial Payment / Credit (Udhar) Toggle & Split Panel */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPartialPayment((prev) => {
+                    const next = !prev;
+                    if (!next) {
+                      setReceivedNow('');
+                      setCustomerName('');
+                      setCustomerPhone('');
+                    }
+                    return next;
+                  });
+                  setErrorMessage(null);
+                }}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                  isPartialPayment
+                    ? 'bg-amber-100 border-amber-300 text-amber-900 shadow-2xs'
+                    : 'bg-white border-slate-200 text-slate-600 hover:border-amber-300 hover:bg-amber-50/50 hover:text-amber-800'
+                }`}
+              >
+                <span
+                  className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                    isPartialPayment
+                      ? 'bg-amber-600 border-amber-600 text-white'
+                      : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  {isPartialPayment && <Check className="w-2.5 h-2.5" />}
                 </span>
-              </div>
-            </button>
+                <span>Partial Payment / Credit (Udhar)</span>
+              </button>
 
-            {/* UPI SUBMIT BUTTON */}
-            <button
-              type="button"
-              onClick={() => handleSubmit('UPI')}
-              disabled={submittingMode !== null}
-              className="group relative flex items-center justify-center gap-3 px-6 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-[#00aeef] via-[#0284c7] to-[#0369a1] hover:from-cyan-400 hover:to-sky-600 text-white font-extrabold text-base sm:text-lg shadow-lg shadow-cyan-800/25 hover:shadow-cyan-800/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
-            >
-              {submittingMode === 'UPI' ? (
-                <Loader2 className="w-6 h-6 animate-spin" />
-              ) : (
-                <QrCode className="w-6 h-6 transition-transform group-hover:scale-110" />
-              )}
-              <div className="text-left">
-                <span className="block leading-none">Add as UPI</span>
-                <span className="text-[10px] font-normal text-cyan-100 opacity-90 leading-tight">
-                  QR Code / Soundbox payment
+              {isPartialPayment && parsedTotalValue > 0 && (
+                <span
+                  className={`text-xs font-extrabold px-2.5 py-1 rounded-lg border ${
+                    calculatedPendingBalance > 0
+                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  }`}
+                >
+                  {calculatedPendingBalance > 0
+                    ? `Pending Udhar: ₹${calculatedPendingBalance.toFixed(2)}`
+                    : 'Paid in Full (₹0 pending)'}
                 </span>
+              )}
+            </div>
+
+            {isPartialPayment && (
+              <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3 animate-in fade-in slide-in-from-top-2 duration-150">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-amber-900">
+                        Amount Received Now (₹)
+                      </label>
+                      {parsedTotalValue > 0 && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setReceivedNow('0')}
+                            className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-amber-200 text-amber-800 hover:bg-amber-100 cursor-pointer"
+                          >
+                            ₹0
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReceivedNow(String(Number((parsedTotalValue / 2).toFixed(2))))
+                            }
+                            className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-amber-200 text-amber-800 hover:bg-amber-100 cursor-pointer"
+                          >
+                            50%
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <span className="absolute inset-y-0 left-3 flex items-center text-slate-400 font-bold text-sm">
+                        ₹
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        step="any"
+                        min="0"
+                        max={parsedTotalValue > 0 ? parsedTotalValue : undefined}
+                        placeholder="0.00"
+                        value={receivedNow}
+                        onChange={(e) => setReceivedNow(e.target.value)}
+                        className="w-full pl-7 pr-3 py-2 rounded-xl border border-amber-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:border-[#00aeef]"
+                        disabled={submittingMode !== null}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-amber-900 block">
+                      Customer Name {calculatedPendingBalance > 0 ? '*' : '(Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Ramesh Kumar"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#00aeef]"
+                      disabled={submittingMode !== null}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-amber-900 block">
+                      Customer Mobile (Optional)
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="\d{10}"
+                      placeholder="10-digit mobile"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(normalizeIndianMobile(e.target.value))}
+                      className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#00aeef]"
+                      disabled={submittingMode !== null}
+                    />
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                  Only <strong>₹{safeReceivedValue.toFixed(2)}</strong> received now will be included in today&apos;s Cash / UPI totals and Net Cash in Drawer.{' '}
+                  {calculatedPendingBalance > 0 && (
+                    <>
+                      The remaining <strong>₹{calculatedPendingBalance.toFixed(2)}</strong> will be tracked separately as a <strong>Pending Receivable</strong> (never counted as an expense).
+                    </>
+                  )}
+                </p>
               </div>
-            </button>
+            )}
           </div>
+
+          {/* Prominent Submit Action Buttons */}
+          {isFullCreditEntry ? (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => handleSubmit('CASH')}
+                disabled={submittingMode !== null}
+                className="w-full flex items-center justify-center gap-3 px-6 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-amber-600 via-amber-500 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-extrabold text-base sm:text-lg shadow-lg shadow-amber-700/25 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+              >
+                {submittingMode !== null ? (
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                ) : (
+                  <Clock className="w-6 h-6" />
+                )}
+                <div className="text-left">
+                  <span className="block leading-none">
+                    Record ₹{parsedTotalValue.toFixed(2)} as Credit (Udhar)
+                  </span>
+                  <span className="text-[10px] font-normal text-amber-100 opacity-90 leading-tight">
+                    ₹0 added to drawer • tracked in Pending Receivables
+                  </span>
+                </div>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+              {/* CASH SUBMIT BUTTON */}
+              <button
+                type="button"
+                onClick={() => handleSubmit('CASH')}
+                disabled={submittingMode !== null}
+                className="group relative flex items-center justify-center gap-3 px-6 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-base sm:text-lg shadow-lg shadow-emerald-700/25 hover:shadow-emerald-700/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+              >
+                {submittingMode === 'CASH' ? (
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                ) : (
+                  <Banknote className="w-6 h-6 transition-transform group-hover:scale-110" />
+                )}
+                <div className="text-left">
+                  <span className="block leading-none">
+                    {isPartialPayment && calculatedPendingBalance > 0
+                      ? `Receive ₹${safeReceivedValue.toFixed(2)} Cash`
+                      : 'Add as Cash'}
+                  </span>
+                  <span className="text-[10px] font-normal text-emerald-100 opacity-90 leading-tight">
+                    {isPartialPayment && calculatedPendingBalance > 0
+                      ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar)`
+                      : 'Instant physical drawer entry'}
+                  </span>
+                </div>
+              </button>
+
+              {/* UPI SUBMIT BUTTON */}
+              <button
+                type="button"
+                onClick={() => handleSubmit('UPI')}
+                disabled={submittingMode !== null}
+                className="group relative flex items-center justify-center gap-3 px-6 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-[#00aeef] via-[#0284c7] to-[#0369a1] hover:from-cyan-400 hover:to-sky-600 text-white font-extrabold text-base sm:text-lg shadow-lg shadow-cyan-800/25 hover:shadow-cyan-800/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+              >
+                {submittingMode === 'UPI' ? (
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                ) : (
+                  <QrCode className="w-6 h-6 transition-transform group-hover:scale-110" />
+                )}
+                <div className="text-left">
+                  <span className="block leading-none">
+                    {isPartialPayment && calculatedPendingBalance > 0
+                      ? `Receive ₹${safeReceivedValue.toFixed(2)} UPI`
+                      : 'Add as UPI'}
+                  </span>
+                  <span className="text-[10px] font-normal text-cyan-100 opacity-90 leading-tight">
+                    {isPartialPayment && calculatedPendingBalance > 0
+                      ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar)`
+                      : 'QR Code / Soundbox payment'}
+                  </span>
+                </div>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Recent Transactions Feed */}
       {showRecentFeed && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-slate-400" />
-              <h3 className="text-sm font-bold text-slate-800">Recent Quick Sales</h3>
+              <h3 className="text-sm font-bold text-slate-800">Recent Quick Sales &amp; Udhar</h3>
             </div>
             <button
-              onClick={loadRecent}
+              type="button"
+              onClick={() => loadRecent()}
               disabled={loadingRecent}
-              className="text-xs font-semibold text-[#00aeef] hover:underline flex items-center gap-1"
+              className="text-xs font-semibold text-[#00aeef] hover:underline flex items-center gap-1 cursor-pointer"
             >
               {loadingRecent ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Refresh'}
             </button>
           </div>
 
+          {/* Filter Pills + Customer Name/Mobile Search */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'ALL', label: 'All' },
+                  { id: 'PENDING', label: 'Udhar / Pending' },
+                  { id: 'PARTIAL', label: 'Partially Paid' },
+                  { id: 'SETTLED', label: 'Settled' },
+                ] as const
+              ).map((tab) => {
+                const active = recentFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setRecentFilter(tab.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                      active
+                        ? 'bg-slate-900 border-slate-900 text-white shadow-2xs'
+                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative w-full sm:w-56">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={recentSearch}
+                onChange={(e) => setRecentSearch(e.target.value)}
+                placeholder="Search name or mobile..."
+                className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#00aeef] text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none"
+              />
+              {recentSearch && (
+                <button
+                  type="button"
+                  onClick={() => setRecentSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
           {recentTransactions.length === 0 ? (
             <div className="text-center py-6 text-slate-400 text-xs">
-              No transactions recorded yet today. Enter a sale above to start.
+              {recentFilter === 'ALL' && !recentSearch.trim()
+                ? 'No transactions recorded yet today. Enter a sale above to start.'
+                : 'No matching transactions found for this filter.'}
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+            <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
               {recentTransactions.map((tx) => {
-                const isCash = tx.paymentMode === 'CASH';
                 const isVoid = Boolean(tx.isVoid);
+                const pendingAmt = Number(tx.pendingAmount) || 0;
+                const totalBillAmt = getTotalBillAmount(tx);
+                const totalRcvdAmt = getTotalReceivedAmount(tx);
+                const hasPending = pendingAmt > 0;
+                const isSettled = tx.paymentStatus === 'SETTLED';
+                const isFullCredit = tx.paymentStatus === 'CREDIT' || (hasPending && tx.amount === 0 && totalRcvdAmt === 0);
+                const callHref = buildCallHref(tx.customerPhone);
+                const waHref = buildWhatsAppReminderUrl(tx);
                 const createdDate = new Date(tx.createdAt);
                 const updatedDate = tx.updatedAt ? new Date(tx.updatedAt) : createdDate;
                 const isModified = updatedDate.getTime() > createdDate.getTime();
@@ -894,33 +1242,80 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
                   }).toLowerCase();
 
                 const formattedTime = formatTimeStr(createdDate);
+                const formattedDate = createdDate.toLocaleDateString('en-IN', {
+                  day: 'numeric',
+                  month: 'short',
+                });
                 const formattedUpdated = formatTimeStr(updatedDate);
 
                 const tooltipTitle = isModified
                   ? `Last modified: ${formattedUpdated}`
-                  : `Created at: ${formattedTime}`;
+                  : `Created at: ${formattedDate} ${formattedTime}`;
 
                 return (
                   <div
                     key={tx.id}
-                    className={`py-2.5 flex items-center justify-between text-xs px-2.5 rounded-lg transition-colors ${
+                    className={`py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs px-2.5 rounded-lg transition-colors ${
                       isVoid ? 'bg-red-50/50 text-slate-500' : 'hover:bg-slate-50 text-slate-800'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <PaymentBadge3D
-                        mode={tx.paymentMode}
-                        isVoid={isVoid}
-                        isFlipping={flippingTxIds.has(tx.id)}
-                      />
-                      <div className="flex items-center gap-1.5 flex-wrap">
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      {isFullCredit && !isVoid ? (
+                        <span className="w-[62px] h-[22px] flex items-center justify-center px-2 py-0.5 rounded-md font-bold text-[10px] bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
+                          UDHAR
+                        </span>
+                      ) : (
+                        <PaymentBadge3D
+                          mode={tx.paymentMode}
+                          isVoid={isVoid}
+                          isFlipping={flippingTxIds.has(tx.id)}
+                        />
+                      )}
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                         <span
                           className={`font-semibold ${
                             isVoid ? 'text-slate-500 line-through decoration-slate-400' : 'text-slate-800'
                           }`}
                         >
-                          {tx.note || 'General Counter Sale'}
+                          {tx.customerName
+                            ? `${tx.customerName}${tx.note ? ` — ${tx.note}` : ''}`
+                            : tx.note || 'General Counter Sale'}
                         </span>
+                        {tx.customerPhone && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                            {tx.customerPhone}
+                            {callHref && (
+                              <a
+                                href={callHref}
+                                className="text-emerald-700 hover:text-emerald-900"
+                                title={`Call ${tx.customerPhone}`}
+                              >
+                                <Phone className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                            {waHref && (
+                              <a
+                                href={waHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-emerald-600 hover:text-emerald-800"
+                                title="Send WhatsApp reminder"
+                              >
+                                <MessageCircle className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </span>
+                        )}
+                        {hasPending && !isVoid && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-200">
+                            {isFullCredit ? 'CREDIT' : 'PARTIAL'} • ₹{pendingAmt.toFixed(2)} DUE
+                          </span>
+                        )}
+                        {isSettled && !isVoid && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            SETTLED
+                          </span>
+                        )}
                         {isVoid && (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-red-100 text-red-600 border border-red-200">
                             VOID
@@ -930,37 +1325,60 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
                           title={tooltipTitle}
                           className="text-[10px] text-gray-400 ml-1 underline decoration-dotted underline-offset-4 cursor-help"
                         >
-                          {formattedTime}
+                          {formattedDate}, {formattedTime}
                         </span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`text-sm font-extrabold font-mono ${
-                          isVoid ? 'text-red-500' : 'text-slate-900'
-                        }`}
-                      >
-                        {isVoid ? `-₹${tx.amount.toFixed(2)}` : `₹${tx.amount.toFixed(2)}`}
-                      </span>
+                    <div className="flex items-center justify-end gap-2 shrink-0">
+                      {hasPending && !isVoid && (
+                        <button
+                          type="button"
+                          onClick={() => setSettlingTx(tx)}
+                          className="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          Settle Udhar
+                        </button>
+                      )}
+
+                      <div className="text-right">
+                        <span
+                          className={`text-sm font-extrabold font-mono block leading-tight ${
+                            isVoid ? 'text-red-500' : 'text-slate-900'
+                          }`}
+                        >
+                          {isVoid
+                            ? `-₹${totalBillAmt.toFixed(2)}`
+                            : hasPending || isSettled
+                              ? `₹${totalRcvdAmt.toFixed(2)} rcvd`
+                              : `₹${tx.amount.toFixed(2)}`}
+                        </span>
+                        {(hasPending || isSettled) && !isVoid && (
+                          <span className={`text-[10px] font-mono block ${isSettled ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            of ₹{totalBillAmt.toFixed(2)} bill
+                          </span>
+                        )}
+                      </div>
 
                       {/* Action buttons: Only shown for active (non-voided) items */}
                       {!isVoid ? (
                         <div className="flex items-center gap-1">
-                          {/* Switch Payment Mode (CASH <-> UPI) */}
-                          <button
-                            type="button"
-                            onClick={() => handleTogglePaymentMode(tx.id)}
-                            disabled={switchingTxId === tx.id || voidingTxId === tx.id}
-                            className="p-1 rounded-md text-slate-400 hover:text-[#00aeef] hover:bg-cyan-50 transition-colors cursor-pointer"
-                            title={`Switch to ${tx.paymentMode === 'CASH' ? 'UPI' : 'Cash'}`}
-                          >
-                            {switchingTxId === tx.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00aeef]" />
-                            ) : (
-                              <ArrowLeftRight className="w-3.5 h-3.5" />
-                            )}
-                          </button>
+                          {/* Switch Payment Mode (CASH <-> UPI) — hidden when ₹0 received at sale */}
+                          {tx.amount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePaymentMode(tx.id)}
+                              disabled={switchingTxId === tx.id || voidingTxId === tx.id}
+                              className="p-1 rounded-md text-slate-400 hover:text-[#00aeef] hover:bg-cyan-50 transition-colors cursor-pointer"
+                              title={`Switch to ${tx.paymentMode === 'CASH' ? 'UPI' : 'Cash'}`}
+                            >
+                              {switchingTxId === tx.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00aeef]" />
+                              ) : (
+                                <ArrowLeftRight className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
 
                           {/* Trash/Void Button with 2-step inline confirmation */}
                           {confirmingVoidId === tx.id ? (
@@ -1016,6 +1434,17 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
           )}
         </div>
       )}
+
+      <SettleUdharModal
+        isOpen={Boolean(settlingTx)}
+        onClose={() => setSettlingTx(null)}
+        record={settlingTx}
+        userRole={role}
+        onSuccess={async () => {
+          await loadRecent();
+          onTransactionSaved?.();
+        }}
+      />
     </div>
   );
 }

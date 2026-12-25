@@ -10,6 +10,7 @@ import {
   Banknote,
   QrCode,
   CalendarCheck,
+  CalendarOff,
   CheckCircle2,
   AlertCircle,
   ShieldAlert,
@@ -33,23 +34,39 @@ import {
   Loader2,
   FileSpreadsheet,
   FileText,
+  Phone,
+  MessageCircle,
+  Search,
+  X,
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 import {
   getTodaySalesStats,
   getDailyLedgerHistory,
   getDailyLedgerExportRecords,
+  getUdharLedgerRecords,
   closeDayEndLedger,
   checkPendingDayClosings,
   setOpeningCashBalance,
   deleteExpense,
   getDailyLedgerDetails,
+  type UdharFilterType,
 } from '@/lib/actions/sales';
 import QuickSaleForm from '@/components/sales/QuickSaleForm';
 import RecordExpenseModal from '@/components/sales/RecordExpenseModal';
 import EditExpenseModal from '@/components/sales/EditExpenseModal';
 import BackdatedCloseModal from '@/components/sales/BackdatedCloseModal';
+import SettleUdharModal from '@/components/sales/SettleUdharModal';
+import MarkShopClosedModal from '@/components/sales/MarkShopClosedModal';
 import MonthYearPicker from '@/components/sales/MonthYearPicker';
+import {
+  buildCallHref,
+  buildWhatsAppReminderUrl,
+  getSettledTotal,
+  getTotalBillAmount,
+  getTotalReceivedAmount,
+  type UdharTransactionLike,
+} from '@/lib/udharHelpers';
 import ExportPeriodPicker, {
   getExportPeriodDisplayLabel,
   type ExportPeriodOptionValue,
@@ -111,9 +128,22 @@ export default function DailySalesPage() {
     openingBalance: number;
     totalCash: number;
     totalUPI: number;
+    salesCashToday?: number;
+    salesUpiToday?: number;
+    settledCashToday?: number;
+    settledUpiToday?: number;
+    totalSettledToday?: number;
+    settlementCountToday?: number;
+    todaySettlements?: any[];
     totalSales: number;
     totalExpenses: number;
     netExpectedCash: number;
+    totalPendingToday?: number;
+    pendingTodayCount?: number;
+    totalBilledToday?: number;
+    allPendingTotal?: number;
+    allPendingCount?: number;
+    pendingReceivables?: any[];
     totalCount: number;
     cashCount: number;
     upiCount: number;
@@ -122,6 +152,16 @@ export default function DailySalesPage() {
     isClosed: boolean;
     closedLedger: any | null;
   } | null>(null);
+
+  // Udhar / Pending Receivables Filter & Search State
+  const [udharFilter, setUdharFilter] = useState<UdharFilterType>('PENDING');
+  const [udharSearch, setUdharSearch] = useState('');
+  const [udharRecords, setUdharRecords] = useState<UdharTransactionLike[]>([]);
+  const [udharLoading, setUdharLoading] = useState(false);
+  const [udharTotalPending, setUdharTotalPending] = useState(0);
+  const [udharPendingCount, setUdharPendingCount] = useState(0);
+  const [settlingUdharRecord, setSettlingUdharRecord] = useState<UdharTransactionLike | null>(null);
+  const [isMarkClosedModalOpen, setIsMarkClosedModalOpen] = useState(false);
 
   const [history, setHistory] = useState<any[]>([]);
   const [historyMonth, setHistoryMonth] = useState(() => new Date().getMonth() + 1);
@@ -211,6 +251,30 @@ export default function DailySalesPage() {
     }
   }, [role, isStaff, historyMonth, historyYear]);
 
+  const fetchUdharRecords = useCallback(async () => {
+    if (isStaff) return;
+    try {
+      setUdharLoading(true);
+      const res = await getUdharLedgerRecords(udharFilter, udharSearch, role);
+      if (res.success) {
+        setUdharRecords(res.records);
+        setUdharTotalPending(res.totalPendingAmount);
+        setUdharPendingCount(res.totalPendingCount);
+      }
+    } catch (err) {
+      console.error('Failed to fetch Udhar records:', err);
+    } finally {
+      setUdharLoading(false);
+    }
+  }, [isStaff, role, udharFilter, udharSearch]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetchUdharRecords();
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [fetchUdharRecords]);
+
   useEffect(() => {
     fetchData();
   }, [fetchData]);
@@ -255,6 +319,7 @@ export default function DailySalesPage() {
           totalUPI: stats.totalUPI,
           totalExpenses: stats.totalExpenses,
           netExpectedCash: stats.netExpectedCash,
+          totalReceivables: stats.totalPendingToday || 0,
           isManualEntry: false,
           closedByRole: role,
         },
@@ -301,6 +366,7 @@ export default function DailySalesPage() {
           totalUPI: parsedUPI,
           totalExpenses: stats?.totalExpenses || 0,
           netExpectedCash: (openBal + parsedCash) - (stats?.totalExpenses || 0),
+          totalReceivables: stats?.totalPendingToday || 0,
           isManualEntry: true,
           closedByRole: role,
         },
@@ -685,6 +751,29 @@ export default function DailySalesPage() {
         onSuccess={fetchData}
       />
 
+      {/* Settle Udhar Modal */}
+      <SettleUdharModal
+        isOpen={Boolean(settlingUdharRecord)}
+        onClose={() => setSettlingUdharRecord(null)}
+        record={settlingUdharRecord}
+        userRole={role}
+        onSuccess={async () => {
+          await Promise.all([fetchData(), fetchUdharRecords()]);
+        }}
+      />
+
+      {/* Mark Shop Closed / Holiday Modal */}
+      <MarkShopClosedModal
+        isOpen={isMarkClosedModalOpen}
+        onClose={() => setIsMarkClosedModalOpen(false)}
+        defaultOpeningBalance={stats?.openingBalance || 0}
+        userRole={role}
+        onSuccess={async () => {
+          setClosingSuccessMsg('Date marked as Shop Closed / Holiday (₹0 sales, float preserved).');
+          await fetchData();
+        }}
+      />
+
       {/* Collapsible Quick Sale Entry Area */}
       {showQuickSaleDrawer && (
         <div className="p-6 bg-cyan-50/50 rounded-2xl border-2 border-cyan-200/80 animate-in fade-in slide-in-from-top-4 duration-200">
@@ -700,7 +789,13 @@ export default function DailySalesPage() {
               Close
             </button>
           </div>
-          <QuickSaleForm onTransactionSaved={fetchData} showRecentFeed={false} />
+          <QuickSaleForm
+            onTransactionSaved={() => {
+              fetchData();
+              fetchUdharRecords();
+            }}
+            showRecentFeed={false}
+          />
         </div>
       )}
 
@@ -802,6 +897,11 @@ export default function DailySalesPage() {
           </div>
           <div className="mt-2 text-[10px] text-slate-400 border-t border-slate-100 pt-1.5">
             {stats?.cashCount || 0} Cash Sales
+            {(stats?.settledCashToday || 0) > 0 && (
+              <span className="block text-emerald-700 font-semibold">
+                +₹{(stats?.settledCashToday || 0).toFixed(2)} Udhar recovery
+              </span>
+            )}
           </div>
         </div>
 
@@ -862,6 +962,11 @@ export default function DailySalesPage() {
           </div>
           <div className="mt-2 text-[10px] text-slate-400 border-t border-slate-100 pt-1.5">
             {stats?.upiCount || 0} Soundbox Txns
+            {(stats?.settledUpiToday || 0) > 0 && (
+              <span className="block text-[#0284c7] font-semibold">
+                +₹{(stats?.settledUpiToday || 0).toFixed(2)} Udhar recovery
+              </span>
+            )}
           </div>
         </div>
 
@@ -879,7 +984,7 @@ export default function DailySalesPage() {
             ₹{stats ? stats.totalSales.toFixed(2) : '0.00'}
           </div>
           <div className="mt-2 text-[10px] text-slate-400 border-t border-slate-100 pt-1.5 flex items-center justify-between">
-            <span>Cash + UPI</span>
+            <span>Received (Cash + UPI)</span>
             {stats?.isClosed ? (
               <span className="text-emerald-600 font-bold">Closed</span>
             ) : (
@@ -887,6 +992,240 @@ export default function DailySalesPage() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Pending Receivables (Udhar) & Sales Filter View — Kept Strictly Separate from Cash Drawer & Expenses */}
+      <div className="w-full min-w-0 bg-amber-50/70 rounded-2xl border border-amber-200 shadow-sm overflow-hidden">
+        <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-amber-950">
+                  Udhar &amp; Receivables Tracker
+                </h2>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-amber-200 text-amber-800 shrink-0">
+                  Excluded from Expenses
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-900/80 mt-0.5 break-words">
+                Only cash/UPI actually received is counted in Net Cash in Drawer. Later Udhar recoveries are logged on the settlement date without double-counting as new sales.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-stretch gap-2 shrink-0">
+            <div className="flex-1 sm:flex-none bg-white rounded-xl border border-amber-200 px-3 py-2 text-left sm:text-right min-w-[115px]">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">
+                Today&apos;s Pending
+              </span>
+              <span className="text-base font-black text-amber-900 font-mono">
+                ₹{(stats?.totalPendingToday || 0).toFixed(2)}
+              </span>
+              <span className="text-[10px] text-amber-700/80 block">
+                {stats?.pendingTodayCount || 0} sale{(stats?.pendingTodayCount || 0) === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            <div className="flex-1 sm:flex-none bg-white rounded-xl border border-emerald-200 px-3 py-2 text-left sm:text-right min-w-[125px]">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+                Recovered Today
+              </span>
+              <span className="text-base font-black text-emerald-800 font-mono">
+                ₹{(stats?.totalSettledToday || 0).toFixed(2)}
+              </span>
+              <span className="text-[10px] text-emerald-700/80 block">
+                {stats?.settlementCountToday || 0} settlement{(stats?.settlementCountToday || 0) === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            <div className="flex-1 sm:flex-none bg-white rounded-xl border border-amber-300 px-3 py-2 text-left sm:text-right min-w-[135px]">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+                Total Pending Udhar
+              </span>
+              <span className="text-base font-black text-amber-950 font-mono">
+                ₹{(udharTotalPending || stats?.allPendingTotal || 0).toFixed(2)}
+              </span>
+              <span className="text-[10px] text-amber-700/80 block">
+                {udharPendingCount || stats?.allPendingCount || 0} unpaid record{(udharPendingCount || stats?.allPendingCount || 0) === 1 ? '' : 's'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Filter Pills + Customer Name / Mobile Search */}
+        <div className="px-4 sm:px-5 py-3 bg-white border-t border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'ALL', label: 'All' },
+                { id: 'PENDING', label: 'Udhar / Pending' },
+                { id: 'PARTIAL', label: 'Partially Paid' },
+                { id: 'SETTLED', label: 'Settled' },
+              ] as const
+            ).map((tab) => {
+              const active = udharFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setUdharFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                    active
+                      ? 'bg-slate-900 border-slate-900 text-white shadow-2xs'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-amber-50 hover:border-amber-300'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={udharSearch}
+              onChange={(e) => setUdharSearch(e.target.value)}
+              placeholder="Search customer name or mobile..."
+              className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#00aeef] text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none"
+            />
+            {udharSearch && (
+              <button
+                type="button"
+                onClick={() => setUdharSearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {udharLoading ? (
+          <div className="bg-white border-t border-slate-100 py-8 flex items-center justify-center gap-2 text-xs text-slate-400">
+            <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
+            <span>Loading receivables...</span>
+          </div>
+        ) : udharRecords.length === 0 ? (
+          <div className="bg-white border-t border-slate-100 py-8 text-center text-xs text-slate-400">
+            No records found for this filter{udharSearch.trim() ? ` matching "${udharSearch.trim()}"` : ''}.
+          </div>
+        ) : (
+          <div className="overflow-x-auto border-t border-slate-100 bg-white">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-amber-50/50 border-b border-amber-100 text-[10px] uppercase tracking-wider text-amber-900/80 font-bold">
+                  <th className="py-2.5 px-4">Sale Date</th>
+                  <th className="py-2.5 px-4">Customer &amp; Mobile</th>
+                  <th className="py-2.5 px-4">Note</th>
+                  <th className="py-2.5 px-4 text-right">Total Sale</th>
+                  <th className="py-2.5 px-4 text-right">Received</th>
+                  <th className="py-2.5 px-4 text-right">Pending Udhar</th>
+                  <th className="py-2.5 px-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {udharRecords.map((tx) => {
+                  const pendingVal = Number(tx.pendingAmount) || 0;
+                  const totalVal = getTotalBillAmount(tx);
+                  const receivedVal = getTotalReceivedAmount(tx);
+                  const settledLaterVal = getSettledTotal(tx);
+                  const isSettled = tx.paymentStatus === 'SETTLED';
+                  const isPaidFull = tx.paymentStatus === 'PAID' && pendingVal <= 0;
+                  const callHref = buildCallHref(tx.customerPhone);
+                  const waHref = buildWhatsAppReminderUrl(tx);
+                  const txDate = new Date(tx.createdAt).toLocaleDateString('en-IN', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  });
+
+                  return (
+                    <tr key={tx.id} className="hover:bg-amber-50/30 transition-colors">
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                        {txDate}
+                      </td>
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        <div className="font-bold text-slate-900">
+                          {tx.customerName || 'Walk-in Customer'}
+                        </div>
+                        {tx.customerPhone && (
+                          <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono text-slate-600">
+                            <span>{tx.customerPhone}</span>
+                            {callHref && (
+                              <a
+                                href={callHref}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold"
+                                title={`Call ${tx.customerPhone}`}
+                              >
+                                <Phone className="w-2.5 h-2.5 text-emerald-700" />
+                                Call
+                              </a>
+                            )}
+                            {waHref && (
+                              <a
+                                href={waHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-[10px] font-sans font-semibold"
+                                title="Send WhatsApp reminder"
+                              >
+                                <MessageCircle className="w-2.5 h-2.5" />
+                                Remind
+                              </a>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600">
+                        {tx.note || 'Counter Sale'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-800 whitespace-nowrap">
+                        ₹{totalVal.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-emerald-700 whitespace-nowrap">
+                        <div>₹{receivedVal.toFixed(2)}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {tx.amount > 0 ? `Sale: ₹${Number(tx.amount).toFixed(0)} ${tx.paymentMode}` : 'Full Credit'}
+                          {settledLaterVal > 0 ? ` + ₹${settledLaterVal.toFixed(0)} recovered` : ''}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {pendingVal > 0 ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md font-mono font-extrabold text-amber-900 bg-amber-100 border border-amber-200">
+                            ₹{pendingVal.toFixed(2)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md font-bold text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200">
+                            {isSettled ? 'Settled' : isPaidFull ? 'Paid' : '₹0.00'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {pendingVal > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setSettlingUdharRecord(tx)}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors shadow-2xs cursor-pointer"
+                          >
+                            Settle Udhar
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Day-End Closing Action Section */}
@@ -977,8 +1316,18 @@ export default function DailySalesPage() {
                 </div>
 
                 <p className="text-xs text-slate-500">
-                  Total day revenue: <strong>₹{stats ? stats.totalSales.toFixed(2) : '0.00'}</strong>.
+                  Total new sales revenue received: <strong>₹{stats ? stats.totalSales.toFixed(2) : '0.00'}</strong>.
                   Expected physical cash in drawer: <strong>₹{stats ? stats.netExpectedCash.toFixed(2) : '0.00'}</strong>.
+                  {(stats?.totalSettledToday || 0) > 0 && (
+                    <span className="block mt-1 text-emerald-700 font-semibold">
+                      Includes Udhar recoveries collected today: ₹{(stats?.totalSettledToday || 0).toFixed(2)} (Cash: ₹{(stats?.settledCashToday || 0).toFixed(2)}, UPI: ₹{(stats?.settledUpiToday || 0).toFixed(2)}) — not double-counted as new sales.
+                    </span>
+                  )}
+                  {(stats?.totalPendingToday || 0) > 0 && (
+                    <span className="block mt-1 text-amber-800 font-semibold">
+                      Pending receivables (Udhar) today: ₹{(stats?.totalPendingToday || 0).toFixed(2)} (excluded from Net Cash in Drawer and Expenses).
+                    </span>
+                  )}
                 </p>
               </div>
 
@@ -1279,6 +1628,15 @@ export default function DailySalesPage() {
             />
             <button
               type="button"
+              onClick={() => setIsMarkClosedModalOpen(true)}
+              className="inline-flex items-center gap-1.5 bg-white border border-gray-200 shadow-sm rounded-md px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-slate-100 hover:text-slate-900 hover:border-slate-300 transition-colors cursor-pointer whitespace-nowrap"
+              title="Mark any date (including missed past dates) as Shop Closed / Holiday"
+            >
+              <CalendarOff className="w-3.5 h-3.5 text-slate-600" />
+              <span>Mark Closed</span>
+            </button>
+            <button
+              type="button"
               onClick={() => handleExportHistory('excel')}
               disabled={isCurrentMonthExportEmpty || exportingFormat !== null}
               className="inline-flex items-center gap-1.5 bg-white border border-gray-200 shadow-sm rounded-md px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white disabled:hover:text-gray-700 disabled:hover:border-gray-200"
@@ -1423,7 +1781,22 @@ export default function DailySalesPage() {
                           ₹{record.totalSales.toFixed(2)}
                         </td>
                         <td className="py-4 px-4">
-                          {record.isManualEntry ? (
+                          {record.isShopClosed ? (
+                            <div className="space-y-0.5">
+                              <span
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 text-slate-800 text-[10px] font-extrabold border border-slate-300"
+                                title={record.closedReason || 'Shop Closed / Holiday'}
+                              >
+                                <CalendarOff className="w-3 h-3 text-slate-600" />
+                                Closed
+                              </span>
+                              {record.closedReason && (
+                                <div className="text-[10px] text-slate-500 max-w-[140px] truncate">
+                                  {record.closedReason}
+                                </div>
+                              )}
+                            </div>
+                          ) : record.isManualEntry ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold border border-amber-200">
                               <Sliders className="w-3 h-3 text-amber-700" />
                               Manual Override
@@ -1482,6 +1855,17 @@ export default function DailySalesPage() {
                                 </div>
                                 <div className="text-[11px] text-slate-500 font-medium">
                                   Opening Float: <strong className="text-slate-800 font-mono">₹{openFloat.toFixed(2)}</strong> • Net Cash in Drawer: <strong className="text-emerald-700 font-mono">₹{netCashVal.toFixed(2)}</strong>
+                                  {record.isShopClosed && (
+                                    <>
+                                      {' '}• <strong className="text-slate-700">Shop Closed / Holiday</strong>
+                                      {record.closedReason ? ` (${record.closedReason})` : ''}
+                                    </>
+                                  )}
+                                  {(Number(record.totalReceivables) || 0) > 0 && (
+                                    <>
+                                      {' '}• Pending Udhar: <strong className="text-amber-800 font-mono">₹{Number(record.totalReceivables).toFixed(2)}</strong>
+                                    </>
+                                  )}
                                 </div>
                               </div>
 
@@ -1520,6 +1904,10 @@ export default function DailySalesPage() {
                                         {details.transactions.map((tx: any) => {
                                           const isCash = tx.paymentMode === 'CASH';
                                           const isVoid = Boolean(tx.isVoid);
+                                          const pendingVal = Number(tx.pendingAmount) || 0;
+                                          const totalVal = Number(tx.totalAmount ?? tx.amount + pendingVal);
+                                          const hasPending = pendingVal > 0;
+                                          const isFullCredit = tx.paymentStatus === 'CREDIT' || (hasPending && tx.amount === 0);
                                           const txTime = new Date(tx.createdAt).toLocaleTimeString('en-IN', {
                                             hour: '2-digit',
                                             minute: '2-digit',
@@ -1528,27 +1916,42 @@ export default function DailySalesPage() {
                                           return (
                                             <div
                                               key={tx.id}
-                                              className={`py-2.5 px-3 flex items-center justify-between text-xs rounded-lg transition-colors ${
+                                              className={`py-2.5 px-3 flex items-center justify-between gap-2 text-xs rounded-lg transition-colors ${
                                                 isVoid ? 'bg-red-50/50 text-slate-500' : 'hover:bg-white'
                                               }`}
                                             >
-                                              <div className="flex items-center gap-2.5">
+                                              <div className="flex items-center gap-2.5 min-w-0">
                                                 <span
-                                                  className={`px-1.5 py-0.5 rounded font-bold text-[9px] flex items-center gap-1 ${
+                                                  className={`px-1.5 py-0.5 rounded font-bold text-[9px] flex items-center gap-1 shrink-0 ${
                                                     isVoid
                                                       ? 'bg-slate-100 text-slate-500 border border-slate-200'
+                                                      : isFullCredit
+                                                      ? 'bg-amber-100 text-amber-800 border border-amber-300'
                                                       : isCash
                                                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                                       : 'bg-purple-100 text-purple-800 border border-purple-300'
                                                   }`}
                                                 >
-                                                  {isCash ? <Banknote className="w-2.5 h-2.5" /> : <QrCode className="w-2.5 h-2.5" />}
-                                                  {tx.paymentMode}
+                                                  {isFullCredit && !isVoid ? (
+                                                    <Clock className="w-2.5 h-2.5" />
+                                                  ) : isCash ? (
+                                                    <Banknote className="w-2.5 h-2.5" />
+                                                  ) : (
+                                                    <QrCode className="w-2.5 h-2.5" />
+                                                  )}
+                                                  {isFullCredit && !isVoid ? 'UDHAR' : tx.paymentMode}
                                                 </span>
-                                                <div className="flex items-center gap-1.5 flex-wrap">
+                                                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                                                   <span className={`font-semibold ${isVoid ? 'text-slate-500 line-through decoration-slate-400' : 'text-slate-800'}`}>
-                                                    {tx.note || 'General Counter Sale'}
+                                                    {tx.customerName
+                                                      ? `${tx.customerName}${tx.note ? ` — ${tx.note}` : ''}`
+                                                      : tx.note || 'General Counter Sale'}
                                                   </span>
+                                                  {hasPending && !isVoid && (
+                                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-200">
+                                                      {isFullCredit ? 'CREDIT' : 'PARTIAL'} • ₹{pendingVal.toFixed(2)} DUE
+                                                    </span>
+                                                  )}
                                                   {isVoid && (
                                                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-red-100 text-red-600 border border-red-200">
                                                       VOID
@@ -1557,9 +1960,20 @@ export default function DailySalesPage() {
                                                   <span className="text-[10px] text-slate-400 ml-2 font-mono">{txTime}</span>
                                                 </div>
                                               </div>
-                                              <span className={`font-extrabold text-xs font-mono ${isVoid ? 'text-red-500' : 'text-slate-900'}`}>
-                                                {isVoid ? `-₹${tx.amount.toFixed(2)}` : `₹${tx.amount.toFixed(2)}`}
-                                              </span>
+                                              <div className="text-right shrink-0">
+                                                <span className={`font-extrabold text-xs font-mono block ${isVoid ? 'text-red-500' : 'text-slate-900'}`}>
+                                                  {isVoid
+                                                    ? `-₹${totalVal.toFixed(2)}`
+                                                    : hasPending
+                                                    ? `₹${tx.amount.toFixed(2)} rcvd`
+                                                    : `₹${tx.amount.toFixed(2)}`}
+                                                </span>
+                                                {hasPending && !isVoid && (
+                                                  <span className="text-[10px] font-mono text-amber-700 block">
+                                                    of ₹{totalVal.toFixed(2)}
+                                                  </span>
+                                                )}
+                                              </div>
                                             </div>
                                           );
                                         })}

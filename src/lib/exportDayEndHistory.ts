@@ -8,6 +8,8 @@ export interface DailyLedgerExportRecord {
   totalExpenses?: number | null;
   netExpectedCash?: number | null;
   isManualEntry?: boolean;
+  isShopClosed?: boolean;
+  closedReason?: string | null;
   closedByRole?: string | null;
   createdAt: string | Date;
 }
@@ -83,17 +85,26 @@ function prepareChronologicalRows(records: DailyLedgerExportRecord[]) {
       minute: '2-digit',
     });
 
+    const isShopClosed = Boolean(record.isShopClosed);
     const openingFloat = round2(Number(record.openingBalance ?? 0) || 0);
-    const cashSales = round2(Number(record.totalCash) || 0);
-    const totalExpenses = round2(Number(record.totalExpenses ?? 0) || 0);
-    const netCashInDrawer = round2(
-      record.netExpectedCash !== undefined && record.netExpectedCash !== null
-        ? Number(record.netExpectedCash)
-        : openingFloat + cashSales - totalExpenses
-    );
-    const upiTotal = round2(Number(record.totalUPI) || 0);
-    const totalRevenue = round2(Number(record.totalSales) || 0);
-    const closingMode = record.isManualEntry ? 'Manual Override' : 'Auto';
+    const cashSales = isShopClosed ? 0 : round2(Number(record.totalCash) || 0);
+    const totalExpenses = isShopClosed ? 0 : round2(Number(record.totalExpenses ?? 0) || 0);
+    const netCashInDrawer = isShopClosed
+      ? openingFloat
+      : round2(
+          record.netExpectedCash !== undefined && record.netExpectedCash !== null
+            ? Number(record.netExpectedCash)
+            : openingFloat + cashSales - totalExpenses
+        );
+    const upiTotal = isShopClosed ? 0 : round2(Number(record.totalUPI) || 0);
+    const totalRevenue = isShopClosed ? 0 : round2(Number(record.totalSales) || 0);
+    const closingMode = isShopClosed
+      ? record.closedReason?.trim()
+        ? `Closed (${record.closedReason.trim()})`
+        : 'Closed'
+      : record.isManualEntry
+        ? 'Manual Override'
+        : 'Auto';
     const closedByRole = record.closedByRole || 'ADMIN';
 
     return {
@@ -107,6 +118,7 @@ function prepareChronologicalRows(records: DailyLedgerExportRecord[]) {
       closingMode,
       closedByRole,
       recordedAt,
+      isShopClosed,
     };
   });
 
@@ -130,6 +142,10 @@ export async function exportDayEndHistoryToExcel(params: {
   const XLSX = await import('xlsx');
   const { rows, totals } = prepareChronologicalRows(records);
 
+  const openDaysCount = rows.filter((r) => !r.isShopClosed).length;
+  const closedDaysCount = rows.length - openDaysCount;
+  const avgDailyRevenue = openDaysCount > 0 ? round2(totals.revenue / openDaysCount) : 0;
+
   const sheetData: (string | number | null)[][] = [
     [...DAY_END_EXPORT_HEADERS],
     ...rows.map((r) => [
@@ -152,8 +168,10 @@ export async function exportDayEndHistoryToExcel(params: {
       null,
       totals.upi,
       totals.revenue,
-      '',
-      '',
+      closedDaysCount > 0
+        ? `${openDaysCount} open, ${closedDaysCount} closed`
+        : `${openDaysCount} open`,
+      `Avg/open: ${formatInrAmount(avgDailyRevenue)}`,
       '',
     ],
   ];
@@ -219,6 +237,10 @@ export async function exportDayEndHistoryToPdf(params: {
     minute: '2-digit',
   });
 
+  const openDaysCount = rows.filter((r) => !r.isShopClosed).length;
+  const closedDaysCount = rows.length - openDaysCount;
+  const avgDailyRevenue = openDaysCount > 0 ? round2(totals.revenue / openDaysCount) : 0;
+
   // Clean document header
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
@@ -228,7 +250,11 @@ export async function exportDayEndHistoryToPdf(params: {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.setTextColor(71, 85, 105);
-  doc.text(`Month: ${monthLabel} ${year}`, 14, 22);
+  doc.text(
+    `Month: ${monthLabel} ${year}  |  Open Days: ${openDaysCount}${closedDaysCount > 0 ? ` (${closedDaysCount} Closed/Holiday)` : ''}  |  Avg/Open Day: INR ${formatInrAmount(avgDailyRevenue)}`,
+    14,
+    22
+  );
   doc.text(`Exported: ${exportedAt}`, pageWidth - 14, 22, { align: 'right' });
 
   const bodyRows = rows.map((r) => [
@@ -320,7 +346,7 @@ export async function exportDayEndHistoryToPdf(params: {
       doc.setFontSize(8);
       doc.setTextColor(148, 163, 184);
       doc.text(
-        `Records: ${rows.length} | Immutable Day-End Audit Snapshot`,
+        `Open Days: ${openDaysCount}${closedDaysCount > 0 ? ` | Closed/Holiday: ${closedDaysCount}` : ''} | Avg/Open Day: INR ${formatInrAmount(avgDailyRevenue)} | Immutable Audit Snapshot`,
         14,
         pageHeight - 8
       );
@@ -351,6 +377,8 @@ export interface MonthlySummaryRow {
   upiTotal: number;
   totalRevenue: number;
   recordCount: number;
+  openDaysCount: number;
+  closedDaysCount: number;
 }
 
 export interface AnnualSummaryTotals {
@@ -361,6 +389,8 @@ export interface AnnualSummaryTotals {
   upiTotal: number;
   totalRevenue: number;
   recordCount: number;
+  openDaysCount: number;
+  closedDaysCount: number;
 }
 
 const MONTH_FULL_NAMES = [
@@ -476,6 +506,8 @@ export function computeMonthlySummary(
         upiTotal: 0,
         totalRevenue: 0,
         recordCount: 0,
+        openDaysCount: 0,
+        closedDaysCount: 0,
       },
     ])
   );
@@ -486,15 +518,17 @@ export function computeMonthlySummary(
     const bucket = bucketMap.get(key);
     if (!bucket) continue;
 
+    const isShopClosed = Boolean(record.isShopClosed);
     const openingFloat = Number(record.openingBalance ?? 0) || 0;
-    const cashSales = Number(record.totalCash) || 0;
-    const totalExpenses = Number(record.totalExpenses ?? 0) || 0;
-    const netCashInDrawer =
-      record.netExpectedCash !== undefined && record.netExpectedCash !== null
+    const cashSales = isShopClosed ? 0 : Number(record.totalCash) || 0;
+    const totalExpenses = isShopClosed ? 0 : Number(record.totalExpenses ?? 0) || 0;
+    const netCashInDrawer = isShopClosed
+      ? openingFloat
+      : record.netExpectedCash !== undefined && record.netExpectedCash !== null
         ? Number(record.netExpectedCash)
         : openingFloat + cashSales - totalExpenses;
-    const upiTotal = Number(record.totalUPI) || 0;
-    const totalRevenue = Number(record.totalSales) || 0;
+    const upiTotal = isShopClosed ? 0 : Number(record.totalUPI) || 0;
+    const totalRevenue = isShopClosed ? 0 : Number(record.totalSales) || 0;
 
     bucket.openingFloat += openingFloat;
     bucket.cashSales += cashSales;
@@ -503,6 +537,11 @@ export function computeMonthlySummary(
     bucket.upiTotal += upiTotal;
     bucket.totalRevenue += totalRevenue;
     bucket.recordCount += 1;
+    if (isShopClosed) {
+      bucket.closedDaysCount += 1;
+    } else {
+      bucket.openDaysCount += 1;
+    }
   }
 
   const months: MonthlySummaryRow[] = slots.map((slot) => {
@@ -527,6 +566,8 @@ export function computeMonthlySummary(
       upiTotal: acc.upiTotal + m.upiTotal,
       totalRevenue: acc.totalRevenue + m.totalRevenue,
       recordCount: acc.recordCount + m.recordCount,
+      openDaysCount: acc.openDaysCount + m.openDaysCount,
+      closedDaysCount: acc.closedDaysCount + m.closedDaysCount,
     }),
     {
       openingFloat: 0,
@@ -536,6 +577,8 @@ export function computeMonthlySummary(
       upiTotal: 0,
       totalRevenue: 0,
       recordCount: 0,
+      openDaysCount: 0,
+      closedDaysCount: 0,
     }
   );
 
@@ -547,6 +590,8 @@ export function computeMonthlySummary(
     upiTotal: round2(rawTotals.upiTotal),
     totalRevenue: round2(rawTotals.totalRevenue),
     recordCount: rawTotals.recordCount,
+    openDaysCount: rawTotals.openDaysCount,
+    closedDaysCount: rawTotals.closedDaysCount,
   };
 
   return { months, grandTotal };
@@ -562,9 +607,16 @@ export async function exportDayEndAnnualHistoryToExcel(params: {
   const { months, grandTotal } = computeMonthlySummary(records, period);
   const { rows } = prepareChronologicalRows(records);
 
+  const avgDailyRevenue =
+    grandTotal.openDaysCount > 0
+      ? round2(grandTotal.totalRevenue / grandTotal.openDaysCount)
+      : 0;
+
   const summarySheetData: (string | number | null)[][] = [
     [`Siddhi Stationery — Day-End Closing Monthly Summary (${label})`],
-    [`Period: ${rangeSubtitle} | Read-Only Immutable Audit Snapshot | Records: ${grandTotal.recordCount}`],
+    [
+      `Period: ${rangeSubtitle} | Open Days: ${grandTotal.openDaysCount} | Closed/Holiday: ${grandTotal.closedDaysCount} | Avg Daily Revenue (Open Days): INR ${formatInrAmount(avgDailyRevenue)}`,
+    ],
     [],
     [...ANNUAL_SUMMARY_HEADERS],
     ...months.map((m) => [
@@ -717,10 +769,12 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
   doc.text(`Period: ${rangeSubtitle}`, 14, 21.5);
   doc.text(`Exported: ${exportedAt}`, pageWidth - 14, 21.5, { align: 'right' });
 
-  // Executive KPI cards across 269mm usable width
+  // Executive KPI cards across 269mm usable width (CLOSED/Holiday days excluded from average)
   const avgDailyRevenue =
-    grandTotal.recordCount > 0 ? round2(grandTotal.totalRevenue / grandTotal.recordCount) : 0;
-  const activeMonths = months.filter((m) => m.recordCount > 0).length;
+    grandTotal.openDaysCount > 0
+      ? round2(grandTotal.totalRevenue / grandTotal.openDaysCount)
+      : 0;
+  const activeMonths = months.filter((m) => m.openDaysCount > 0).length;
 
   const kpis = [
     { title: 'TOTAL REVENUE', value: `INR ${formatInrAmount(grandTotal.totalRevenue)}`, accent: [15, 23, 42] as const },
@@ -728,8 +782,11 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
     { title: 'UPI TOTAL', value: `INR ${formatInrAmount(grandTotal.upiTotal)}`, accent: [2, 132, 199] as const },
     { title: 'TOTAL EXPENSES', value: `INR ${formatInrAmount(grandTotal.totalExpenses)}`, accent: [225, 29, 72] as const },
     {
-      title: `CLOSED DAYS (${activeMonths}/12 MO)`,
-      value: `${grandTotal.recordCount}  |  Avg ${formatInrAmount(avgDailyRevenue)}`,
+      title: `OPEN DAYS (${activeMonths}/12 MO)`,
+      value:
+        grandTotal.closedDaysCount > 0
+          ? `${grandTotal.openDaysCount} (+${grandTotal.closedDaysCount} off) | Avg ${formatInrAmount(avgDailyRevenue)}`
+          : `${grandTotal.openDaysCount}  |  Avg ${formatInrAmount(avgDailyRevenue)}`,
       accent: [71, 85, 105] as const,
     },
   ];

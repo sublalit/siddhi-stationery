@@ -5,8 +5,21 @@ import { revalidatePath } from 'next/cache';
 import { getScopeWhere } from '@/lib/dataScope';
 
 export type PaymentModeType = 'CASH' | 'UPI';
+export type SalePaymentStatusType = 'PAID' | 'PARTIAL' | 'CREDIT' | 'SETTLED';
+export type UdharFilterType = 'ALL' | 'PENDING' | 'PARTIAL' | 'SETTLED';
 
 export interface CreateQuickTransactionInput {
+  amount: number; // Total sale bill amount (e.g. ₹200)
+  paymentMode: PaymentModeType;
+  note?: string;
+  isPartialPayment?: boolean;
+  receivedAmount?: number; // Amount actually received now (e.g. ₹120); defaults to full amount
+  customerName?: string; // Required when pending balance > 0
+  customerPhone?: string; // Optional 10-digit Indian mobile number
+}
+
+export interface SettleUdharInput {
+  transactionId: string;
   amount: number;
   paymentMode: PaymentModeType;
   note?: string;
@@ -18,9 +31,14 @@ export interface CloseDayEndInput {
   openingBalance?: number;
   totalExpenses?: number;
   netExpectedCash?: number;
+  totalReceivables?: number;
   isManualEntry?: boolean;
   closedByRole?: string;
   date?: string | Date;
+}
+
+function roundMoney(value: number): number {
+  return Number(value.toFixed(2));
 }
 
 export interface RecordExpenseInput {
@@ -35,22 +53,78 @@ export interface RecordExpenseInput {
  */
 export async function createQuickTransaction(data: CreateQuickTransactionInput) {
   try {
-    const amount = Number(data.amount);
-    if (isNaN(amount) || amount <= 0) {
-      return { success: false, error: 'Amount must be greater than 0' };
+    const rawTotal = Number(data.amount);
+    if (isNaN(rawTotal) || rawTotal <= 0) {
+      return { success: false, error: 'Total sale amount must be greater than 0' };
     }
 
     if (data.paymentMode !== 'CASH' && data.paymentMode !== 'UPI') {
       return { success: false, error: 'Payment mode must be CASH or UPI' };
     }
 
+    const totalAmount = roundMoney(rawTotal);
+    const hasCustomReceived =
+      Boolean(data.isPartialPayment) || data.receivedAmount !== undefined;
+
+    let receivedAmount = totalAmount;
+    if (hasCustomReceived) {
+      const parsedReceived = Number(data.receivedAmount);
+      if (isNaN(parsedReceived) || parsedReceived < 0) {
+        return {
+          success: false,
+          error: 'Amount received now must be ₹0 or greater',
+        };
+      }
+      receivedAmount = roundMoney(parsedReceived);
+      if (receivedAmount > totalAmount) {
+        return {
+          success: false,
+          error: 'Amount received now cannot exceed the total sale amount',
+        };
+      }
+    }
+
+    const pendingAmount = roundMoney(Math.max(0, totalAmount - receivedAmount));
+    const trimmedCustomer = data.customerName?.trim() || '';
+    const rawPhone = data.customerPhone?.trim() || '';
+    const normalizedPhone = rawPhone.replace(/\D/g, '');
+    const trimmedNote = data.note?.trim() || '';
+
+    if (rawPhone && (normalizedPhone.length !== 10 || rawPhone !== normalizedPhone)) {
+      return {
+        success: false,
+        error: 'Customer mobile must be a valid 10-digit number (digits only).',
+      };
+    }
+
+    if (pendingAmount > 0 && !trimmedCustomer) {
+      return {
+        success: false,
+        error: 'Customer name is required for partial / credit (udhar) sales.',
+      };
+    }
+
+    const paymentStatus: SalePaymentStatusType =
+      pendingAmount <= 0 ? 'PAID' : receivedAmount <= 0 ? 'CREDIT' : 'PARTIAL';
+
     const scope = await getScopeWhere();
     const transaction = await prisma.transaction.create({
       data: {
-        amount,
+        // `amount` strictly stores cash/UPI RECEIVED NOW so EOD drawer math only counts collected money.
+        amount: receivedAmount,
+        totalAmount,
+        pendingAmount,
+        customerName: trimmedCustomer || null,
+        customerPhone: normalizedPhone || null,
+        paymentStatus,
         isDemo: scope.isDemo,
         paymentMode: data.paymentMode,
-        note: data.note?.trim() || null,
+        note: trimmedNote || null,
+      },
+      include: {
+        settlements: {
+          orderBy: { settledAt: 'desc' },
+        },
       },
     });
 
@@ -75,6 +149,7 @@ export async function voidSale(id: string, userRole?: string) {
     const scope = await getScopeWhere();
     const existing = await prisma.transaction.findFirst({
       where: { id, ...scope },
+      include: { settlements: { select: { id: true } } },
     });
 
     if (!existing) {
@@ -83,6 +158,13 @@ export async function voidSale(id: string, userRole?: string) {
 
     if (existing.isVoid) {
       return { success: false, error: 'Transaction is already voided' };
+    }
+
+    if (existing.settlements.length > 0) {
+      return {
+        success: false,
+        error: 'Cannot void a sale that already has Udhar settlement recoveries recorded.',
+      };
     }
 
     const updated = await prisma.transaction.update({
@@ -126,6 +208,13 @@ export async function togglePaymentMode(id: string, userRole?: string) {
 
     if (existing.isVoid) {
       return { success: false, error: 'Cannot change payment mode of a voided transaction' };
+    }
+
+    if (existing.amount <= 0) {
+      return {
+        success: false,
+        error: 'Cannot change payment mode for a full credit (udhar) sale with ₹0 received yet',
+      };
     }
 
     const nextMode: PaymentModeType = existing.paymentMode === 'CASH' ? 'UPI' : 'CASH';
@@ -553,18 +642,224 @@ export async function setOpeningCashBalance(
  * Fetch recent quick transactions (for counter feed and instant cashier verification)
  * Accessible to all roles
  */
-export async function getRecentTransactions(limit = 15) {
+/**
+ * Record a full or partial recovery against an existing Udhar / Partial sale.
+ * Keeps original Transaction.amount immutable so past day-end ledgers never change;
+ * creates a UdharSettlement dated on the settlement date so the recovered Cash/UPI
+ * enters today's drawer without double-counting as a new sale.
+ */
+export async function settleUdharPayment(
+  input: SettleUdharInput,
+  userRole?: string
+) {
+  try {
+    const rawAmount = Number(input.amount);
+    if (isNaN(rawAmount) || rawAmount <= 0) {
+      return { success: false, error: 'Recovery amount must be greater than ₹0.' };
+    }
+    if (input.paymentMode !== 'CASH' && input.paymentMode !== 'UPI') {
+      return { success: false, error: 'Payment mode must be CASH or UPI.' };
+    }
+
+    const settleAmount = roundMoney(rawAmount);
+    const scope = await getScopeWhere();
+
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.transaction.findFirst({
+        where: { id: input.transactionId, ...scope },
+      });
+
+      if (!existing) {
+        throw new Error('Sale / Udhar record not found.');
+      }
+      if (existing.isVoid) {
+        throw new Error('Cannot settle a voided transaction.');
+      }
+      const currentPending = roundMoney(Number(existing.pendingAmount) || 0);
+      if (currentPending <= 0) {
+        throw new Error('This sale has no pending balance left to settle.');
+      }
+      if (settleAmount > currentPending) {
+        throw new Error(
+          `Recovery amount (₹${settleAmount.toFixed(2)}) exceeds pending balance (₹${currentPending.toFixed(2)}).`
+        );
+      }
+
+      const nextPending = roundMoney(Math.max(0, currentPending - settleAmount));
+      const nextStatus: SalePaymentStatusType = nextPending <= 0 ? 'SETTLED' : 'PARTIAL';
+
+      const settlement = await tx.udharSettlement.create({
+        data: {
+          transactionId: existing.id,
+          amount: settleAmount,
+          paymentMode: input.paymentMode,
+          note: input.note?.trim() || null,
+          settledByRole: userRole || 'STAFF',
+          isDemo: scope.isDemo,
+          settledAt: new Date(),
+        },
+      });
+
+      const updatedTransaction = await tx.transaction.update({
+        where: { id: existing.id },
+        data: {
+          pendingAmount: nextPending,
+          paymentStatus: nextStatus,
+        },
+        include: {
+          settlements: {
+            orderBy: { settledAt: 'desc' },
+          },
+        },
+      });
+
+      return { settlement, transaction: updatedTransaction };
+    });
+
+    revalidatePath('/quick-sale');
+    revalidatePath('/daily-sales');
+    revalidatePath('/');
+
+    return { success: true, ...result };
+  } catch (error: unknown) {
+    console.error('settleUdharPayment error:', error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to settle Udhar payment.',
+    };
+  }
+}
+
+/**
+ * Fetch recent Quick Sale transactions with optional Udhar filter & customer name/mobile search
+ */
+export async function getRecentTransactions(
+  limit = 15,
+  filter: UdharFilterType = 'ALL',
+  search?: string
+) {
   try {
     const scope = await getScopeWhere();
+    const trimmedSearch = search?.trim() || '';
+    const digitSearch = trimmedSearch.replace(/\D/g, '');
+
+    const where: Record<string, unknown> = { ...scope };
+    if (filter === 'PENDING') {
+      where.isVoid = false;
+      where.pendingAmount = { gt: 0 };
+    } else if (filter === 'PARTIAL') {
+      where.isVoid = false;
+      where.paymentStatus = 'PARTIAL';
+    } else if (filter === 'SETTLED') {
+      where.isVoid = false;
+      where.paymentStatus = 'SETTLED';
+    }
+
+    if (trimmedSearch) {
+      where.OR = [
+        { customerName: { contains: trimmedSearch, mode: 'insensitive' } },
+        { note: { contains: trimmedSearch, mode: 'insensitive' } },
+        ...(digitSearch ? [{ customerPhone: { contains: digitSearch } }] : []),
+      ];
+    }
+
     const transactions = await prisma.transaction.findMany({
-      where: scope,
+      where,
       take: limit,
+      include: {
+        settlements: {
+          orderBy: { settledAt: 'desc' },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
     return transactions;
   } catch (error: any) {
     console.error('getRecentTransactions error:', error);
     return [];
+  }
+}
+
+/**
+ * Fetch sales/receivables records for the EOD Udhar & Settlements view with filtering and search
+ */
+export async function getUdharLedgerRecords(
+  filter: UdharFilterType = 'PENDING',
+  search?: string,
+  userRole?: string
+) {
+  if (userRole === 'STAFF' || userRole === 'Staff') {
+    throw new Error('403 Forbidden: Staff role cannot access the EOD Udhar ledger.');
+  }
+
+  try {
+    const scope = await getScopeWhere();
+    const trimmedSearch = search?.trim() || '';
+    const digitSearch = trimmedSearch.replace(/\D/g, '');
+
+    const where: Record<string, unknown> = {
+      ...scope,
+      isVoid: false,
+    };
+
+    if (filter === 'PENDING') {
+      where.pendingAmount = { gt: 0 };
+    } else if (filter === 'PARTIAL') {
+      where.paymentStatus = 'PARTIAL';
+    } else if (filter === 'SETTLED') {
+      where.paymentStatus = 'SETTLED';
+    }
+
+    if (trimmedSearch) {
+      where.OR = [
+        { customerName: { contains: trimmedSearch, mode: 'insensitive' } },
+        { note: { contains: trimmedSearch, mode: 'insensitive' } },
+        ...(digitSearch ? [{ customerPhone: { contains: digitSearch } }] : []),
+      ];
+    }
+
+    const [records, pendingAgg] = await Promise.all([
+      prisma.transaction.findMany({
+        where,
+        include: {
+          settlements: {
+            orderBy: { settledAt: 'desc' },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 250,
+      }),
+      prisma.transaction.findMany({
+        where: {
+          ...scope,
+          isVoid: false,
+          pendingAmount: { gt: 0 },
+        },
+        select: { pendingAmount: true },
+      }),
+    ]);
+
+    const totalPendingAmount = roundMoney(
+      pendingAgg.reduce((sum, r) => sum + (Number(r.pendingAmount) || 0), 0)
+    );
+
+    return {
+      success: true as const,
+      records,
+      totalPendingAmount,
+      totalPendingCount: pendingAgg.length,
+    };
+  } catch (error: unknown) {
+    console.error('getUdharLedgerRecords error:', error);
+    const message = error instanceof Error ? error.message : 'Failed to load Udhar records';
+    if (message.includes('403')) throw error;
+    return {
+      success: false as const,
+      records: [],
+      totalPendingAmount: 0,
+      totalPendingCount: 0,
+      error: message,
+    };
   }
 }
 
@@ -613,49 +908,106 @@ export async function getTodaySalesStats(userRole?: string) {
     const { start, end, normalized } = getDayBounds();
     const scope = await getScopeWhere();
 
-    // Fetch transactions
-    const transactions = await prisma.transaction.findMany({
-      where: {
-        ...scope,
-        createdAt: {
-          gte: start,
-          lte: end,
+    // Fetch today's transactions, expenses, today's udhar settlements, and all outstanding receivables
+    const [transactions, expenses, pendingReceivables, todaySettlements] = await Promise.all([
+      prisma.transaction.findMany({
+        where: {
+          ...scope,
+          createdAt: {
+            gte: start,
+            lte: end,
+          },
         },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+        include: {
+          settlements: {
+            orderBy: { settledAt: 'desc' },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.expense.findMany({
+        where: {
+          ...scope,
+          createdAt: {
+            gte: start,
+            lte: end,
+          },
+        },
+        include: {
+          addedBy: {
+            select: { name: true, email: true, role: true },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.transaction.findMany({
+        where: {
+          ...scope,
+          isVoid: false,
+          pendingAmount: {
+            gt: 0,
+          },
+        },
+        include: {
+          settlements: {
+            orderBy: { settledAt: 'desc' },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.udharSettlement.findMany({
+        where: {
+          ...scope,
+          settledAt: {
+            gte: start,
+            lte: end,
+          },
+        },
+        include: {
+          transaction: {
+            select: {
+              id: true,
+              customerName: true,
+              customerPhone: true,
+              note: true,
+              totalAmount: true,
+            },
+          },
+        },
+        orderBy: { settledAt: 'desc' },
+      }),
+    ]);
 
-    // Fetch expenses
-    const expenses = await prisma.expense.findMany({
-      where: {
-        ...scope,
-        createdAt: {
-          gte: start,
-          lte: end,
-        },
-      },
-      include: {
-        addedBy: {
-          select: { name: true, email: true, role: true },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    let totalCash = 0;
-    let totalUPI = 0;
+    let salesCashToday = 0;
+    let salesUpiToday = 0;
     let cashCount = 0;
     let upiCount = 0;
+    let totalPendingToday = 0;
+    let pendingTodayCount = 0;
 
     for (const tx of transactions) {
       if (tx.isVoid) continue; // Exclude voided/soft-deleted sales from drawer totals
-      if (tx.paymentMode === 'CASH') {
-        totalCash += tx.amount;
-        cashCount += 1;
-      } else if (tx.paymentMode === 'UPI') {
-        totalUPI += tx.amount;
-        upiCount += 1;
+      // `tx.amount` holds only the money actually received at the time of sale (never pending udhar balance).
+      if (tx.amount > 0) {
+        if (tx.paymentMode === 'CASH') {
+          salesCashToday += tx.amount;
+          cashCount += 1;
+        } else if (tx.paymentMode === 'UPI') {
+          salesUpiToday += tx.amount;
+          upiCount += 1;
+        }
       }
+      if (tx.pendingAmount > 0) {
+        totalPendingToday += tx.pendingAmount;
+        pendingTodayCount += 1;
+      }
+    }
+
+    let settledCashToday = 0;
+    let settledUpiToday = 0;
+    for (const st of todaySettlements) {
+      if (st.paymentMode === 'CASH') settledCashToday += st.amount;
+      else if (st.paymentMode === 'UPI') settledUpiToday += st.amount;
     }
 
     let totalExpenses = 0;
@@ -663,10 +1015,23 @@ export async function getTodaySalesStats(userRole?: string) {
       totalExpenses += exp.amount;
     }
 
-    const totalSales = Number((totalCash + totalUPI).toFixed(2));
-    totalCash = Number(totalCash.toFixed(2));
-    totalUPI = Number(totalUPI.toFixed(2));
-    totalExpenses = Number(totalExpenses.toFixed(2));
+    salesCashToday = roundMoney(salesCashToday);
+    salesUpiToday = roundMoney(salesUpiToday);
+    settledCashToday = roundMoney(settledCashToday);
+    settledUpiToday = roundMoney(settledUpiToday);
+    const totalSettledToday = roundMoney(settledCashToday + settledUpiToday);
+
+    // Physical drawer & UPI collections include today's received sales + today's Udhar recoveries
+    const totalCash = roundMoney(salesCashToday + settledCashToday);
+    const totalUPI = roundMoney(salesUpiToday + settledUpiToday);
+    // `totalSales` strictly represents collected NEW sales revenue today (never double-counting old Udhar recoveries).
+    const totalSales = roundMoney(salesCashToday + salesUpiToday);
+    totalExpenses = roundMoney(totalExpenses);
+    totalPendingToday = roundMoney(totalPendingToday);
+    const totalBilledToday = roundMoney(totalSales + totalPendingToday);
+    const allPendingTotal = roundMoney(
+      pendingReceivables.reduce((sum, tx) => sum + (Number(tx.pendingAmount) || 0), 0)
+    );
 
     // Check if day is already in DailyLedger (for opening balance or closure)
     const existingLedger = await prisma.dailyLedger.findFirst({
@@ -680,20 +1045,39 @@ export async function getTodaySalesStats(userRole?: string) {
     });
 
     const openingBalance = existingLedger?.openingBalance ?? 0;
-    // Formula: Net Cash in Drawer = (Opening Cash + Total Cash Sales) - Total Expenses
-    const netExpectedCash = Number((openingBalance + totalCash - totalExpenses).toFixed(2));
+    // Formula: Net Cash in Drawer = (Opening Cash + Cash Collected Today) - Total Expenses
+    // Pending receivables (udhar) are intentionally excluded from both drawer cash and expenses.
+    const netExpectedCash = roundMoney(openingBalance + totalCash - totalExpenses);
 
-    // A day is formally closed if it has been closed via day-end (sales match or closing committed)
-    const isClosed = !!(existingLedger && existingLedger.totalSales > 0);
+    // A day is formally closed if it has been closed via day-end (collected sales, receivables, or marked Shop Closed)
+    const isClosed = !!(
+      existingLedger &&
+      (existingLedger.isShopClosed ||
+        existingLedger.totalSales > 0 ||
+        existingLedger.totalReceivables > 0)
+    );
 
     return {
       success: true,
       openingBalance,
       totalCash,
       totalUPI,
+      salesCashToday,
+      salesUpiToday,
+      settledCashToday,
+      settledUpiToday,
+      totalSettledToday,
+      settlementCountToday: todaySettlements.length,
+      todaySettlements,
       totalSales,
       totalExpenses,
       netExpectedCash,
+      totalPendingToday,
+      pendingTodayCount,
+      totalBilledToday,
+      allPendingTotal,
+      allPendingCount: pendingReceivables.length,
+      pendingReceivables,
       totalCount: transactions.filter((t) => !t.isVoid).length,
       cashCount,
       upiCount,
@@ -712,9 +1096,22 @@ export async function getTodaySalesStats(userRole?: string) {
       openingBalance: 0,
       totalCash: 0,
       totalUPI: 0,
+      salesCashToday: 0,
+      salesUpiToday: 0,
+      settledCashToday: 0,
+      settledUpiToday: 0,
+      totalSettledToday: 0,
+      settlementCountToday: 0,
+      todaySettlements: [],
       totalSales: 0,
       totalExpenses: 0,
       netExpectedCash: 0,
+      totalPendingToday: 0,
+      pendingTodayCount: 0,
+      totalBilledToday: 0,
+      allPendingTotal: 0,
+      allPendingCount: 0,
+      pendingReceivables: [],
       totalCount: 0,
       cashCount: 0,
       upiCount: 0,
@@ -757,6 +1154,7 @@ export async function checkPendingDayClosings(userRole?: string) {
       select: {
         id: true,
         amount: true,
+        pendingAmount: true,
         paymentMode: true,
         isVoid: true,
         createdAt: true,
@@ -780,6 +1178,23 @@ export async function checkPendingDayClosings(userRole?: string) {
       orderBy: { createdAt: 'desc' },
     });
 
+    // Find all Udhar settlements collected before today
+    const pastSettlements = await prisma.udharSettlement.findMany({
+      where: {
+        ...scope,
+        settledAt: {
+          lt: todayStart,
+        },
+      },
+      select: {
+        id: true,
+        amount: true,
+        paymentMode: true,
+        settledAt: true,
+      },
+      orderBy: { settledAt: 'desc' },
+    });
+
     // Group dates by YYYY-MM-DD
     const dateMap = new Map<string, Date>();
     for (const tx of pastTransactions) {
@@ -789,6 +1204,11 @@ export async function checkPendingDayClosings(userRole?: string) {
     }
     for (const exp of pastExpenses) {
       const d = new Date(exp.createdAt);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      if (!dateMap.has(key)) dateMap.set(key, d);
+    }
+    for (const st of pastSettlements) {
+      const d = new Date(st.settledAt);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       if (!dateMap.has(key)) dateMap.set(key, d);
     }
@@ -809,19 +1229,47 @@ export async function checkPendingDayClosings(userRole?: string) {
         },
       });
 
-      // If no ledger, or ledger is just an unclosed draft (totalSales === 0 and totalCash === 0)
-      if (!existingLedger || (existingLedger.totalSales === 0 && existingLedger.totalCash === 0)) {
+      // If no ledger, or ledger is just an unclosed draft (and not marked Shop Closed / Holiday)
+      if (
+        !existingLedger ||
+        (!existingLedger.isShopClosed &&
+          existingLedger.totalSales === 0 &&
+          existingLedger.totalCash === 0 &&
+          existingLedger.totalReceivables === 0)
+      ) {
         // Calculate figures for this missed date
         let dayCash = 0;
         let dayUPI = 0;
+        let daySalesCash = 0;
+        let daySalesUPI = 0;
+        let dayReceivables = 0;
         let dayTxnCount = 0;
 
         for (const tx of pastTransactions) {
           const txTime = new Date(tx.createdAt).getTime();
           if (txTime >= start.getTime() && txTime <= end.getTime()) {
             dayTxnCount++;
-            if (tx.paymentMode === 'CASH') dayCash += tx.amount;
-            else if (tx.paymentMode === 'UPI') dayUPI += tx.amount;
+            if (tx.amount > 0) {
+              if (tx.paymentMode === 'CASH') {
+                daySalesCash += tx.amount;
+                dayCash += tx.amount;
+              } else if (tx.paymentMode === 'UPI') {
+                daySalesUPI += tx.amount;
+                dayUPI += tx.amount;
+              }
+            }
+            if (tx.pendingAmount > 0) {
+              dayReceivables += tx.pendingAmount;
+            }
+          }
+        }
+
+        // Include Udhar settlements collected on that past date in drawer Cash/UPI (NOT in new sales revenue)
+        for (const st of pastSettlements) {
+          const stTime = new Date(st.settledAt).getTime();
+          if (stTime >= start.getTime() && stTime <= end.getTime()) {
+            if (st.paymentMode === 'CASH') dayCash += st.amount;
+            else if (st.paymentMode === 'UPI') dayUPI += st.amount;
           }
         }
 
@@ -834,11 +1282,12 @@ export async function checkPendingDayClosings(userRole?: string) {
         }
 
         const openingBal = existingLedger?.openingBalance ?? 0;
-        const totalSales = Number((dayCash + dayUPI).toFixed(2));
-        dayCash = Number(dayCash.toFixed(2));
-        dayUPI = Number(dayUPI.toFixed(2));
-        dayExpenses = Number(dayExpenses.toFixed(2));
-        const netCash = Number((openingBal + dayCash - dayExpenses).toFixed(2));
+        dayCash = roundMoney(dayCash);
+        dayUPI = roundMoney(dayUPI);
+        dayExpenses = roundMoney(dayExpenses);
+        dayReceivables = roundMoney(dayReceivables);
+        const totalSales = roundMoney(daySalesCash + daySalesUPI);
+        const netCash = roundMoney(openingBal + dayCash - dayExpenses);
 
         pendingDays.push({
           dateKey,
@@ -848,6 +1297,7 @@ export async function checkPendingDayClosings(userRole?: string) {
             month: 'short',
             year: 'numeric',
           }),
+          totalReceivables: dayReceivables,
           openingBalance: openingBal,
           totalCash: dayCash,
           totalUPI: dayUPI,
@@ -913,20 +1363,45 @@ export async function closeBackdatedDay(
     let totalCash = Number(data.totalCash);
     let totalUPI = Number(data.totalUPI);
 
-    if (isNaN(totalCash) || isNaN(totalUPI)) {
-      const dayTxs = await prisma.transaction.findMany({
+    // Always compute receivables & settlement recoveries separately (never double-counting recoveries as new sales)
+    const [dayTxs, daySettlements] = await Promise.all([
+      prisma.transaction.findMany({
         where: { ...scope, createdAt: { gte: start, lte: end }, isVoid: false },
-      });
-      totalCash = dayTxs.filter((t) => t.paymentMode === 'CASH').reduce((s, t) => s + t.amount, 0);
-      totalUPI = dayTxs.filter((t) => t.paymentMode === 'UPI').reduce((s, t) => s + t.amount, 0);
+      }),
+      prisma.udharSettlement.findMany({
+        where: { ...scope, settledAt: { gte: start, lte: end } },
+      }),
+    ]);
+    const totalReceivables = roundMoney(
+      dayTxs.reduce((s, t) => s + (Number(t.pendingAmount) || 0), 0)
+    );
+    const salesCash = roundMoney(
+      dayTxs.filter((t) => t.paymentMode === 'CASH').reduce((s, t) => s + t.amount, 0)
+    );
+    const salesUPI = roundMoney(
+      dayTxs.filter((t) => t.paymentMode === 'UPI').reduce((s, t) => s + t.amount, 0)
+    );
+    const settledCash = roundMoney(
+      daySettlements.filter((st) => st.paymentMode === 'CASH').reduce((s, st) => s + st.amount, 0)
+    );
+    const settledUPI = roundMoney(
+      daySettlements.filter((st) => st.paymentMode === 'UPI').reduce((s, st) => s + st.amount, 0)
+    );
+
+    if (isNaN(totalCash) || isNaN(totalUPI)) {
+      totalCash = salesCash + settledCash;
+      totalUPI = salesUPI + settledUPI;
     }
 
-    totalCash = Number(totalCash.toFixed(2));
-    totalUPI = Number(totalUPI.toFixed(2));
-    const totalSales = Number((totalCash + totalUPI).toFixed(2));
+    totalCash = roundMoney(totalCash);
+    totalUPI = roundMoney(totalUPI);
+    // For manual override use entered cash+UPI; for auto mode use collected new sales only (excluding Udhar recoveries)
+    const totalSales = data.isManualEntry
+      ? roundMoney(totalCash + totalUPI)
+      : roundMoney(salesCash + salesUPI);
     const openingBalance = Number(data.openingBalance) || 0;
-    // Formula: Net Cash in Drawer = (Opening Cash + Total Cash Sales) - Total Expenses
-    const netExpectedCash = Number((openingBalance + totalCash - totalExpenses).toFixed(2));
+    // Formula: Net Cash in Drawer = (Opening Cash + Cash Collected That Day) - Total Expenses
+    const netExpectedCash = roundMoney(openingBalance + totalCash - totalExpenses);
 
     const existing = await prisma.dailyLedger.findFirst({
       where: {
@@ -949,7 +1424,10 @@ export async function closeBackdatedDay(
           totalSales,
           totalExpenses,
           netExpectedCash,
+          totalReceivables,
           isManualEntry: Boolean(data.isManualEntry),
+          isShopClosed: false,
+          closedReason: null,
           closedByRole: data.closedByRole || userRole || 'ADMIN',
         },
       });
@@ -963,7 +1441,10 @@ export async function closeBackdatedDay(
           totalSales,
           totalExpenses,
           netExpectedCash,
+          totalReceivables,
           isManualEntry: Boolean(data.isManualEntry),
+          isShopClosed: false,
+          closedReason: null,
           closedByRole: data.closedByRole || userRole || 'ADMIN',
           isDemo: scope.isDemo,
         },
@@ -1133,8 +1614,19 @@ export async function closeDayEndLedger(data: CloseDayEndInput, userRole?: strin
     }
     totalExpenses = Number(totalExpenses.toFixed(2));
 
-    // Formula: Net Cash in Drawer = (Opening Cash + Total Cash Sales) - Total Expenses
-    const netExpectedCash = Number((openingBalance + totalCash - totalExpenses).toFixed(2));
+    // Formula: Net Cash in Drawer = (Opening Cash + Received Cash Sales) - Total Expenses
+    const netExpectedCash = roundMoney(openingBalance + totalCash - totalExpenses);
+
+    // Track pending receivables separately on the ledger snapshot (excluded from drawer cash and expenses)
+    let totalReceivables = Number(data.totalReceivables);
+    if (isNaN(totalReceivables) || totalReceivables < 0) {
+      const dayTxs = await prisma.transaction.findMany({
+        where: { ...scope, createdAt: { gte: start, lte: end }, isVoid: false },
+        select: { pendingAmount: true },
+      });
+      totalReceivables = dayTxs.reduce((acc, curr) => acc + (Number(curr.pendingAmount) || 0), 0);
+    }
+    totalReceivables = roundMoney(totalReceivables);
 
     let savedLedger;
     if (existing) {
@@ -1147,7 +1639,10 @@ export async function closeDayEndLedger(data: CloseDayEndInput, userRole?: strin
           totalSales,
           totalExpenses,
           netExpectedCash,
+          totalReceivables,
           isManualEntry,
+          isShopClosed: false,
+          closedReason: null,
           closedByRole: roleToStore,
         },
       });
@@ -1161,7 +1656,10 @@ export async function closeDayEndLedger(data: CloseDayEndInput, userRole?: strin
           totalSales,
           totalExpenses,
           netExpectedCash,
+          totalReceivables,
           isManualEntry,
+          isShopClosed: false,
+          closedReason: null,
           closedByRole: roleToStore,
           isDemo: scope.isDemo,
         },
@@ -1177,6 +1675,115 @@ export async function closeDayEndLedger(data: CloseDayEndInput, userRole?: strin
     console.error('closeDayEndLedger error:', error);
     if (error.message?.includes('403')) throw error;
     return { success: false, error: error.message || 'Failed to close day-end ledger.' };
+  }
+}
+
+/**
+ * Mark a date (today or past/missing date such as a holiday or personal off day)
+ * as Shop Closed / Holiday with zero sales, zero expenses, zero UPI, and
+ * Opening Float = Net Cash in Drawer (no fake transactions created).
+ * RBAC Guard: Strictly blocks STAFF.
+ */
+export async function markDayAsShopClosed(
+  data: {
+    date: string; // YYYY-MM-DD (preferred) or ISO string
+    openingBalance?: number;
+    reason?: string;
+    closedByRole?: string;
+  },
+  userRole?: string
+) {
+  if (userRole === 'STAFF' || userRole === 'Staff') {
+    throw new Error('403 Forbidden: Staff role cannot mark days as Shop Closed.');
+  }
+
+  try {
+    const rawDate = data.date?.trim();
+    if (!rawDate) {
+      return { success: false, error: 'Please select a valid date.' };
+    }
+
+    // Parse YYYY-MM-DD strictly in local time to prevent UTC timezone day shifts
+    const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDate);
+    const parsedDate = ymdMatch
+      ? new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]), 0, 0, 0, 0)
+      : new Date(rawDate);
+
+    if (isNaN(parsedDate.getTime())) {
+      return { success: false, error: 'Invalid date selected.' };
+    }
+
+    const { start, end, normalized } = getDayBounds(parsedDate);
+    const openingBalance = roundMoney(Number(data.openingBalance) || 0);
+    if (isNaN(openingBalance) || openingBalance < 0) {
+      return { success: false, error: 'Opening float must be ₹0 or greater.' };
+    }
+
+    const closedReason = data.reason?.trim() || null;
+    const roleToStore = data.closedByRole || userRole || 'ADMIN';
+    const scope = await getScopeWhere();
+
+    // Refuse to mark CLOSED if the day already contains real sales, settlements, or expenses
+    const [txCount, expenseCount, settlementCount, existing] = await Promise.all([
+      prisma.transaction.count({
+        where: { ...scope, isVoid: false, createdAt: { gte: start, lte: end } },
+      }),
+      prisma.expense.count({
+        where: { ...scope, createdAt: { gte: start, lte: end } },
+      }),
+      prisma.udharSettlement.count({
+        where: { ...scope, settledAt: { gte: start, lte: end } },
+      }),
+      prisma.dailyLedger.findFirst({
+        where: { ...scope, date: { gte: start, lte: end } },
+      }),
+    ]);
+
+    if (txCount > 0 || expenseCount > 0 || settlementCount > 0) {
+      return {
+        success: false,
+        error:
+          'This date already has recorded sales, Udhar recoveries, or expenses and cannot be marked as Shop Closed / Holiday.',
+      };
+    }
+
+    const ledgerData = {
+      openingBalance,
+      totalCash: 0,
+      totalUPI: 0,
+      totalSales: 0,
+      totalExpenses: 0,
+      netExpectedCash: openingBalance, // Preserve Opening Float = Net Cash in Drawer
+      totalReceivables: 0,
+      isManualEntry: false,
+      isShopClosed: true,
+      closedReason,
+      closedByRole: roleToStore,
+    };
+
+    const savedLedger = existing
+      ? await prisma.dailyLedger.update({
+          where: { id: existing.id },
+          data: ledgerData,
+        })
+      : await prisma.dailyLedger.create({
+          data: {
+            date: normalized,
+            ...ledgerData,
+            isDemo: scope.isDemo,
+          },
+        });
+
+    revalidatePath('/daily-sales');
+    revalidatePath('/quick-sale');
+    revalidatePath('/');
+
+    return { success: true, ledger: savedLedger };
+  } catch (error: unknown) {
+    console.error('markDayAsShopClosed error:', error);
+    const message = error instanceof Error ? error.message : 'Failed to mark day as Shop Closed.';
+    if (message.includes('403')) throw error;
+    return { success: false, error: message };
   }
 }
 
@@ -1200,13 +1807,18 @@ export async function getDailyLedgerDetails(date: string | Date, userRole?: stri
     const { start, end } = getDayBounds(targetDate);
     const scope = await getScopeWhere();
 
-    const [transactions, expenses] = await Promise.all([
+    const [transactions, expenses, settlements] = await Promise.all([
       prisma.transaction.findMany({
         where: {
           ...scope,
           createdAt: {
             gte: start,
             lte: end,
+          },
+        },
+        include: {
+          settlements: {
+            orderBy: { settledAt: 'desc' },
           },
         },
         orderBy: { createdAt: 'asc' },
@@ -1226,12 +1838,33 @@ export async function getDailyLedgerDetails(date: string | Date, userRole?: stri
         },
         orderBy: { createdAt: 'asc' },
       }),
+      prisma.udharSettlement.findMany({
+        where: {
+          ...scope,
+          settledAt: {
+            gte: start,
+            lte: end,
+          },
+        },
+        include: {
+          transaction: {
+            select: {
+              id: true,
+              customerName: true,
+              customerPhone: true,
+              note: true,
+            },
+          },
+        },
+        orderBy: { settledAt: 'asc' },
+      }),
     ]);
 
     return {
       success: true,
       transactions,
       expenses,
+      settlements,
     };
   } catch (error: any) {
     console.error('getDailyLedgerDetails error:', error);
@@ -1241,6 +1874,7 @@ export async function getDailyLedgerDetails(date: string | Date, userRole?: stri
       error: error.message || 'Failed to fetch ledger details',
       transactions: [],
       expenses: [],
+      settlements: [],
     };
   }
 }

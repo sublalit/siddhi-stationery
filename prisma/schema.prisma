@@ -182,32 +182,66 @@ enum PaymentMode {
   UPI
 }
 
+enum SalePaymentStatus {
+  PAID
+  PARTIAL
+  CREDIT
+  SETTLED
+}
+
 model Transaction {
-  id          String      @id @default(cuid())
-  amount      Float
-  paymentMode PaymentMode
-  note        String?
-  isVoid      Boolean     @default(false)
-  isDemo      Boolean     @default(false)
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @default(now()) @updatedAt
+  id            String            @id @default(cuid())
+  amount        Float
+  totalAmount   Float?
+  pendingAmount Float             @default(0)
+  customerName  String?
+  customerPhone String?
+  paymentStatus SalePaymentStatus @default(PAID)
+  paymentMode   PaymentMode
+  note          String?
+  isVoid        Boolean           @default(false)
+  isDemo        Boolean           @default(false)
+  settlements   UdharSettlement[]
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @default(now()) @updatedAt
 
   @@index([isDemo, createdAt])
+  @@index([isDemo, paymentStatus])
+  @@index([isDemo, customerPhone])
+}
+
+model UdharSettlement {
+  id            String      @id @default(cuid())
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  amount        Float
+  paymentMode   PaymentMode
+  note          String?
+  settledByRole String?
+  isDemo        Boolean     @default(false)
+  settledAt     DateTime    @default(now())
+  createdAt     DateTime    @default(now())
+
+  @@index([isDemo, settledAt])
+  @@index([transactionId])
 }
 
 model DailyLedger {
-  id              String   @id @default(cuid())
-  date            DateTime
-  openingBalance  Float    @default(0)
-  totalCash       Float
-  totalUPI        Float
-  totalSales      Float
-  totalExpenses   Float    @default(0)
-  netExpectedCash Float    @default(0)
-  isManualEntry   Boolean  @default(false)
-  closedByRole    String
-  isDemo          Boolean  @default(false)
-  createdAt       DateTime @default(now())
+  id               String   @id @default(cuid())
+  date             DateTime
+  openingBalance   Float    @default(0)
+  totalCash        Float
+  totalUPI         Float
+  totalSales       Float
+  totalExpenses    Float    @default(0)
+  netExpectedCash  Float    @default(0)
+  totalReceivables Float    @default(0)
+  isManualEntry    Boolean  @default(false)
+  isShopClosed     Boolean  @default(false)
+  closedReason     String?
+  closedByRole     String
+  isDemo           Boolean  @default(false)
+  createdAt        DateTime @default(now())
 
   @@unique([date, isDemo])
 }
