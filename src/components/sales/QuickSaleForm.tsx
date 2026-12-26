@@ -264,6 +264,17 @@ export default function QuickSaleForm({
         return;
       }
 
+      if ('restoredStock' in res && res.restoredStock) {
+        const restored = res.restoredStock;
+        setProductOptions((prev) =>
+          prev.map((p) =>
+            p.id === restored.productId
+              ? { ...p, currentStock: restored.remainingStock }
+              : p
+          )
+        );
+      }
+
       await loadRecent();
       onTransactionSaved?.();
     } catch (err: any) {

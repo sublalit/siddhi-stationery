@@ -303,43 +303,64 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
 export async function voidSale(id: string, userRole?: string) {
   try {
     const scope = await getScopeWhere();
-    const existing = await prisma.transaction.findFirst({
-      where: { id, ...scope },
-      include: { settlements: { select: { id: true } } },
-    });
 
-    if (!existing) {
-      return { success: false, error: 'Transaction not found' };
-    }
-
-    if (existing.isVoid) {
-      return { success: false, error: 'Transaction is already voided' };
-    }
-
-    if (existing.settlements.length > 0) {
-      return {
-        success: false,
-        error: 'Cannot void a sale that already has Udhar settlement recoveries recorded.',
-      };
-    }
-
-    const updated = await prisma.$transaction(async (tx) => {
-      const voidedTx = await tx.transaction.update({
-        where: { id },
-        data: {
+    const { voidedTx, restoredStock } = await prisma.$transaction(async (tx) => {
+      // Re-read settlements inside the transaction to close any race window
+      const current = await tx.transaction.findFirst({
+        where: { id, ...scope },
+        select: {
+          id: true,
+          productId: true,
+          quantitySold: true,
           isVoid: true,
+          _count: { select: { settlements: true } },
         },
       });
 
-      if (existing.productId && existing.quantitySold && existing.quantitySold > 0) {
+      if (!current) {
+        throw new Error('Transaction not found');
+      }
+      if (current.isVoid) {
+        throw new Error('Transaction is already voided');
+      }
+      if (current._count.settlements > 0) {
+        throw new Error(
+          'Cannot void a sale that already has Udhar settlement recoveries recorded.'
+        );
+      }
+
+      // Atomic conditional UPDATE prevents duplicate clicks/requests from restoring stock twice
+      const markResult = await tx.transaction.updateMany({
+        where: { id, ...scope, isVoid: false },
+        data: { isVoid: true },
+      });
+
+      if (markResult.count === 0) {
+        throw new Error('Transaction is already voided');
+      }
+
+      const updatedTx = await tx.transaction.findUnique({
+        where: { id },
+      });
+
+      let restored: {
+        productId: string;
+        productName: string;
+        sku: string;
+        quantityRestored: number;
+        remainingStock: number;
+      } | null = null;
+
+      const qtyToRestore = current.quantitySold ?? 1;
+      if (current.productId && qtyToRestore > 0) {
         const product = await tx.product.findFirst({
-          where: { id: existing.productId, ...scope },
-          select: { id: true, name: true, sku: true, currentStock: true },
+          where: { id: current.productId, ...scope },
+          select: { id: true, name: true, sku: true },
         });
         if (product) {
           const updatedProduct = await tx.product.update({
             where: { id: product.id },
-            data: { currentStock: { increment: existing.quantitySold } },
+            data: { currentStock: { increment: qtyToRestore } },
             select: { currentStock: true },
           });
           await tx.inventoryLog.create({
@@ -348,18 +369,25 @@ export async function voidSale(id: string, userRole?: string) {
               productName: product.name,
               sku: product.sku,
               type: 'Stock In',
-              quantity: existing.quantitySold,
+              quantity: qtyToRestore,
               remaining: updatedProduct.currentStock,
               reason: 'Quick Sale Voided (Stock Restored)',
-              referenceId: existing.id,
+              referenceId: current.id,
               performedBy: userRole || 'Counter Staff',
               isDemo: scope.isDemo,
             },
           });
+          restored = {
+            productId: product.id,
+            productName: product.name,
+            sku: product.sku,
+            quantityRestored: qtyToRestore,
+            remainingStock: updatedProduct.currentStock,
+          };
         }
       }
 
-      return voidedTx;
+      return { voidedTx: updatedTx, restoredStock: restored };
     });
 
     revalidatePath('/quick-sale');
@@ -367,7 +395,7 @@ export async function voidSale(id: string, userRole?: string) {
     revalidatePath('/products');
     revalidatePath('/');
 
-    return { success: true, transaction: updated };
+    return { success: true, transaction: voidedTx, restoredStock };
   } catch (error: any) {
     console.error('voidSale error:', error);
     return { success: false, error: error.message || 'Failed to void transaction' };
