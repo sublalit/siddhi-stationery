@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
   Home,
@@ -76,13 +76,36 @@ import {
   PETTY_CASH_SKELETON_COLUMNS,
   CLOSING_HISTORY_SKELETON_COLUMNS,
 } from '@/components/sales/TableSkeleton';
-import {
-  computeMonthlyLedgerTotals,
-  exportDayEndHistoryToExcel,
-  exportDayEndHistoryToPdf,
-  exportDayEndAnnualHistoryToExcel,
-  exportDayEndAnnualHistoryToPdf,
-} from '@/lib/exportDayEndHistory';
+
+function computeMonthlyTotalsLocal(
+  records: Array<{
+    totalCash: number;
+    totalExpenses?: number | null;
+    totalUPI: number;
+    totalSales: number;
+    isShopClosed?: boolean;
+  }>
+) {
+  let cashSales = 0;
+  let expenses = 0;
+  let upi = 0;
+  let revenue = 0;
+
+  for (const r of records) {
+    if (r.isShopClosed) continue;
+    cashSales += Number(r.totalCash) || 0;
+    expenses += Number(r.totalExpenses ?? 0) || 0;
+    upi += Number(r.totalUPI) || 0;
+    revenue += Number(r.totalSales) || 0;
+  }
+
+  return {
+    cashSales: Math.round(cashSales * 100) / 100,
+    expenses: Math.round(expenses * 100) / 100,
+    upi: Math.round(upi * 100) / 100,
+    revenue: Math.round(revenue * 100) / 100,
+  };
+}
 
 const HISTORY_MONTHS = [
   { value: 1, label: 'Jan', fullLabel: 'January' },
@@ -122,7 +145,7 @@ function getFinancialStartYearOptions() {
 }
 
 export default function DailySalesPage() {
-  const { role, isStaff } = useAuth();
+  const { role, isStaff, isLoading: authLoading } = useAuth();
 
   const [stats, setStats] = useState<{
     openingBalance: number;
@@ -164,12 +187,15 @@ export default function DailySalesPage() {
   const [isMarkClosedModalOpen, setIsMarkClosedModalOpen] = useState(false);
 
   const [history, setHistory] = useState<any[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [historyMonth, setHistoryMonth] = useState(() => new Date().getMonth() + 1);
   const [historyYear, setHistoryYear] = useState(() => new Date().getFullYear());
 
   const selectedHistoryMonth = HISTORY_MONTHS.find((m) => m.value === historyMonth);
 
-  const monthlyTotals = useMemo(() => computeMonthlyLedgerTotals(history), [history]);
+  const monthlyTotals = useMemo(() => computeMonthlyTotalsLocal(history), [history]);
+  const hasLoadedInitialRef = useRef(false);
+  const lastFetchedMonthRef = useRef<string | null>(null);
   const [exportPeriod, setExportPeriod] = useState<ExportPeriodOptionValue>({
     kind: 'CURRENT_MONTH',
   });
@@ -219,6 +245,7 @@ export default function DailySalesPage() {
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
 
   const fetchData = useCallback(async () => {
+    if (authLoading) return;
     if (isStaff) {
       setLoading(false);
       return;
@@ -228,31 +255,62 @@ export default function DailySalesPage() {
       setLoading(true);
       setClosingErrorMsg(null);
 
-      // 1. Today's stats
-      const statsRes = await getTodaySalesStats(role);
+      // Parallelize all independent initial server calls into a single round-trip wave
+      const [statsRes, historyRes, pendingRes, udharRes] = await Promise.all([
+        getTodaySalesStats(role),
+        getDailyLedgerHistory(role, historyMonth, historyYear),
+        checkPendingDayClosings(role),
+        getUdharLedgerRecords(udharFilter, udharSearch, role),
+      ]);
+
       if (statsRes.success) {
         setStats(statsRes as any);
         setOpeningBalanceInput(String((statsRes as any).openingBalance ?? 0));
       }
 
-      // 2. Historical ledger records for the selected month/year
-      const historyRes = await getDailyLedgerHistory(role, historyMonth, historyYear);
       setHistory(historyRes);
+      lastFetchedMonthRef.current = `${historyYear}-${historyMonth}`;
 
-      // 3. Prompt 1: Check for missed past days
-      const pendingRes = await checkPendingDayClosings(role);
       if (pendingRes.success) {
         setPendingDays(pendingRes.pendingDays || []);
       }
+
+      if (udharRes.success) {
+        setUdharRecords(udharRes.records);
+        setUdharTotalPending(udharRes.totalPendingAmount);
+        setUdharPendingCount(udharRes.totalPendingCount);
+      }
+
+      hasLoadedInitialRef.current = true;
     } catch (err: any) {
       setClosingErrorMsg(err?.message || 'Failed to load sales data');
     } finally {
       setLoading(false);
     }
-  }, [role, isStaff, historyMonth, historyYear]);
+    // Intentionally omit udharFilter/udharSearch & historyMonth/historyYear here so
+    // filter/month changes only re-fetch their own slice without reloading the entire page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, role, isStaff]);
+
+  const fetchHistoryOnly = useCallback(
+    async (month: number, year: number) => {
+      if (authLoading || isStaff) return;
+      try {
+        setHistoryLoading(true);
+        const historyRes = await getDailyLedgerHistory(role, month, year);
+        setHistory(historyRes);
+        lastFetchedMonthRef.current = `${year}-${month}`;
+      } catch (err: any) {
+        setClosingErrorMsg(err?.message || 'Failed to load closing history');
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [authLoading, isStaff, role]
+  );
 
   const fetchUdharRecords = useCallback(async () => {
-    if (isStaff) return;
+    if (authLoading || isStaff) return;
     try {
       setUdharLoading(true);
       const res = await getUdharLedgerRecords(udharFilter, udharSearch, role);
@@ -266,18 +324,30 @@ export default function DailySalesPage() {
     } finally {
       setUdharLoading(false);
     }
-  }, [isStaff, role, udharFilter, udharSearch]);
+  }, [authLoading, isStaff, role, udharFilter, udharSearch]);
 
+  // Initial single parallel load once auth finishes resolving
   useEffect(() => {
+    if (authLoading) return;
+    fetchData();
+  }, [authLoading, fetchData]);
+
+  // Switching history month/year fetches ONLY that month's ledger rows
+  useEffect(() => {
+    if (!hasLoadedInitialRef.current) return;
+    const key = `${historyYear}-${historyMonth}`;
+    if (lastFetchedMonthRef.current === key) return;
+    fetchHistoryOnly(historyMonth, historyYear);
+  }, [historyMonth, historyYear, fetchHistoryOnly]);
+
+  // Debounced Udhar filter/search runs ONLY after initial parallel mount load
+  useEffect(() => {
+    if (!hasLoadedInitialRef.current) return;
     const timer = setTimeout(() => {
       fetchUdharRecords();
     }, 180);
     return () => clearTimeout(timer);
-  }, [fetchUdharRecords]);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+  }, [udharFilter, udharSearch, fetchUdharRecords]);
 
   // Save Opening Balance
   const handleSaveOpeningBalance = async () => {
@@ -489,17 +559,17 @@ export default function DailySalesPage() {
           tone: 'loading',
           text: `Preparing ${formatLabel} (${history.length} record${history.length === 1 ? '' : 's'})...`,
         });
-        // Brief yield so React renders the loading indicator before synchronous export generation
-        await new Promise((resolve) => setTimeout(resolve, 120));
+        // Lazy-load export utilities & xlsx/jspdf only when the user clicks Export
+        const exportMod = await import('@/lib/exportDayEndHistory');
 
         if (format === 'excel') {
-          await exportDayEndHistoryToExcel({
+          await exportMod.exportDayEndHistoryToExcel({
             records: history,
             monthLabel,
             year: historyYear,
           });
         } else {
-          await exportDayEndHistoryToPdf({
+          await exportMod.exportDayEndHistoryToPdf({
             records: history,
             monthLabel,
             year: historyYear,
@@ -513,13 +583,16 @@ export default function DailySalesPage() {
         return;
       }
 
-      // Full-year / Financial-year export: always fetch fresh complete range from backend
+      // Full-year / Financial-year export: fetch on-demand and lazy-load export bundle in parallel
       setExportStatus({
         tone: 'loading',
         text: `Fetching all closing records for ${periodLabel}...`,
       });
 
-      const res = await getDailyLedgerExportRecords(exportPeriod, role);
+      const [res, exportMod] = await Promise.all([
+        getDailyLedgerExportRecords(exportPeriod, role),
+        import('@/lib/exportDayEndHistory'),
+      ]);
       if (!res.success) {
         setExportStatus(null);
         setClosingErrorMsg(res.error || `Failed to fetch closing records for ${periodLabel}`);
@@ -538,15 +611,14 @@ export default function DailySalesPage() {
         tone: 'loading',
         text: `Generating ${formatLabel} for ${periodLabel} (${res.count} record${res.count === 1 ? '' : 's'})...`,
       });
-      await new Promise((resolve) => setTimeout(resolve, 120));
 
       if (format === 'excel') {
-        await exportDayEndAnnualHistoryToExcel({
+        await exportMod.exportDayEndAnnualHistoryToExcel({
           records: res.records,
           period: exportPeriod,
         });
       } else {
-        await exportDayEndAnnualHistoryToPdf({
+        await exportMod.exportDayEndAnnualHistoryToPdf({
           records: res.records,
           period: exportPeriod,
         });
@@ -567,7 +639,7 @@ export default function DailySalesPage() {
   };
 
   const isCurrentMonthExportEmpty =
-    exportPeriod.kind === 'CURRENT_MONTH' && (loading || history.length === 0);
+    exportPeriod.kind === 'CURRENT_MONTH' && (loading || historyLoading || history.length === 0);
   const selectedExportLabel = getExportPeriodDisplayLabel(
     exportPeriod,
     selectedHistoryMonth?.fullLabel ?? String(historyMonth),
@@ -1700,7 +1772,7 @@ export default function DailySalesPage() {
           </div>
         )}
 
-        {loading ? (
+        {loading || historyLoading ? (
           <TableSkeleton
             columns={CLOSING_HISTORY_SKELETON_COLUMNS}
             rows={4}

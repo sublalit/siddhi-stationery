@@ -23,6 +23,29 @@ export interface CreateNeedItemInput {
   productId?: string | null;
 }
 
+function getNeedItemDelegate() {
+  const delegate = (prisma as unknown as { needItem?: typeof prisma.needItem })?.needItem;
+  if (!delegate || typeof delegate.findMany !== 'function') {
+    throw new Error(
+      'NeedItem model is not available on Prisma Client. Run `npx prisma generate` and restart the server.'
+    );
+  }
+  return delegate;
+}
+
+function formatNeedListError(error: unknown, fallback: string): string {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = String((error as { code?: unknown }).code);
+    if (code === 'P2021' || code === 'P2022') {
+      return 'Need List table is not synced in the database. Run `npx prisma db push` and restart the server.';
+    }
+  }
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return fallback;
+}
+
 function serializeNeedItem(item: {
   id: string;
   itemName: string;
@@ -54,26 +77,29 @@ export async function getNeedListData(): Promise<{
   error?: string;
 }> {
   try {
+    const needItem = getNeedItemDelegate();
     const scope = await getScopeWhere();
 
     const [rawItems, rawProducts] = await Promise.all([
-      prisma.needItem.findMany({
+      needItem.findMany({
         where: scope,
         orderBy: [{ isPurchased: 'asc' }, { createdAt: 'desc' }],
       }),
-      prisma.product.findMany({
-        where: scope,
-        select: {
-          id: true,
-          name: true,
-          sku: true,
-          currentStock: true,
-          unit: true,
-          category: { select: { name: true } },
-          vendor: { select: { name: true } },
-        },
-        orderBy: { name: 'asc' },
-      }),
+      prisma?.product
+        ? prisma.product.findMany({
+            where: scope,
+            select: {
+              id: true,
+              name: true,
+              sku: true,
+              currentStock: true,
+              unit: true,
+              category: { select: { name: true } },
+              vendor: { select: { name: true } },
+            },
+            orderBy: { name: 'asc' },
+          })
+        : Promise.resolve([]),
     ]);
 
     const sortedItems = rawItems.map(serializeNeedItem).sort((a, b) => {
@@ -103,7 +129,7 @@ export async function getNeedListData(): Promise<{
       success: false,
       items: [],
       suggestions: [],
-      error: error instanceof Error ? error.message : 'Failed to load need list',
+      error: formatNeedListError(error, 'Failed to load need list'),
     };
   }
 }
@@ -114,6 +140,7 @@ export async function createNeedItem(input: CreateNeedItemInput): Promise<{
   error?: string;
 }> {
   try {
+    const needItem = getNeedItemDelegate();
     const itemName = input.itemName?.trim();
     const quantityUnit = input.quantityUnit?.trim();
     const categoryNote = input.categoryNote?.trim() || null;
@@ -130,7 +157,7 @@ export async function createNeedItem(input: CreateNeedItemInput): Promise<{
     const scope = await getScopeWhere();
 
     let productId: string | null = input.productId?.trim() || null;
-    if (productId) {
+    if (productId && prisma?.product) {
       const productInScope = await prisma.product.findFirst({
         where: { id: productId, ...scope },
         select: { id: true },
@@ -140,7 +167,7 @@ export async function createNeedItem(input: CreateNeedItemInput): Promise<{
       }
     }
 
-    const created = await prisma.needItem.create({
+    const created = await needItem.create({
       data: {
         itemName,
         quantityUnit,
@@ -158,7 +185,7 @@ export async function createNeedItem(input: CreateNeedItemInput): Promise<{
     console.error('createNeedItem error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to add item to need list',
+      error: formatNeedListError(error, 'Failed to add item to need list'),
     };
   }
 }
@@ -168,8 +195,9 @@ export async function toggleNeedItemPurchased(
   isPurchased: boolean
 ): Promise<{ success: boolean; item?: NeedItemDTO; error?: string }> {
   try {
+    const needItem = getNeedItemDelegate();
     const scope = await getScopeWhere();
-    const existing = await prisma.needItem.findFirst({
+    const existing = await needItem.findFirst({
       where: { id, ...scope },
       select: { id: true },
     });
@@ -178,7 +206,7 @@ export async function toggleNeedItemPurchased(
       return { success: false, error: 'Need list item not found.' };
     }
 
-    const updated = await prisma.needItem.update({
+    const updated = await needItem.update({
       where: { id },
       data: { isPurchased: Boolean(isPurchased) },
     });
@@ -190,7 +218,7 @@ export async function toggleNeedItemPurchased(
     console.error('toggleNeedItemPurchased error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to update item status',
+      error: formatNeedListError(error, 'Failed to update item status'),
     };
   }
 }
@@ -204,8 +232,9 @@ export async function updateNeedItem(
   }
 ): Promise<{ success: boolean; item?: NeedItemDTO; error?: string }> {
   try {
+    const needItem = getNeedItemDelegate();
     const scope = await getScopeWhere();
-    const existing = await prisma.needItem.findFirst({
+    const existing = await needItem.findFirst({
       where: { id, ...scope },
       select: { id: true },
     });
@@ -236,7 +265,7 @@ export async function updateNeedItem(
       updateData.categoryNote = data.categoryNote?.trim() || null;
     }
 
-    const updated = await prisma.needItem.update({
+    const updated = await needItem.update({
       where: { id },
       data: updateData,
     });
@@ -248,15 +277,16 @@ export async function updateNeedItem(
     console.error('updateNeedItem error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to update item',
+      error: formatNeedListError(error, 'Failed to update item'),
     };
   }
 }
 
 export async function deleteNeedItem(id: string): Promise<{ success: boolean; error?: string }> {
   try {
+    const needItem = getNeedItemDelegate();
     const scope = await getScopeWhere();
-    const { count } = await prisma.needItem.deleteMany({
+    const { count } = await needItem.deleteMany({
       where: { id, ...scope },
     });
 
@@ -271,7 +301,7 @@ export async function deleteNeedItem(id: string): Promise<{ success: boolean; er
     console.error('deleteNeedItem error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to delete item',
+      error: formatNeedListError(error, 'Failed to delete item'),
     };
   }
 }
@@ -282,8 +312,9 @@ export async function clearPurchasedNeedItems(): Promise<{
   error?: string;
 }> {
   try {
+    const needItem = getNeedItemDelegate();
     const scope = await getScopeWhere();
-    const { count } = await prisma.needItem.deleteMany({
+    const { count } = await needItem.deleteMany({
       where: { ...scope, isPurchased: true },
     });
 
@@ -294,7 +325,7 @@ export async function clearPurchasedNeedItems(): Promise<{
     console.error('clearPurchasedNeedItems error:', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'Failed to clear purchased items',
+      error: formatNeedListError(error, 'Failed to clear purchased items'),
     };
   }
 }

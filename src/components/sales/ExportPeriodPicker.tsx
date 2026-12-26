@@ -2,10 +2,12 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { CalendarRange, Check, ChevronDown } from 'lucide-react';
-import {
-  formatFinancialYearLabel,
-  type AnnualExportPeriod,
-} from '@/lib/exportDayEndHistory';
+import type { AnnualExportPeriod } from '@/lib/exportDayEndHistory';
+
+function formatFinancialYearLabel(startYear: number): string {
+  const endTwoDigits = String((startYear + 1) % 100).padStart(2, '0');
+  return `FY ${startYear}-${endTwoDigits}`;
+}
 
 export type ExportPeriodOptionValue =
   | { kind: 'CURRENT_MONTH' }

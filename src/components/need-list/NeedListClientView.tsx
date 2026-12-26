@@ -44,6 +44,7 @@ const QUICK_UNIT_SUFFIXES = ['pcs', 'boxes', 'packs', 'reams', 'bundles'] as con
 interface NeedListClientViewProps {
   initialItems: NeedItemDTO[];
   suggestions: InventorySuggestionItem[];
+  initialError?: string | null;
 }
 
 function sortNeedItems(items: NeedItemDTO[]): NeedItemDTO[] {
@@ -61,6 +62,7 @@ function sortNeedItems(items: NeedItemDTO[]): NeedItemDTO[] {
 export default function NeedListClientView({
   initialItems,
   suggestions,
+  initialError = null,
 }: NeedListClientViewProps) {
   const [items, setItems] = useState<NeedItemDTO[]>(() => sortNeedItems(initialItems));
   const [activeFilter, setActiveFilter] = useState<FilterTab>('PENDING');
@@ -88,7 +90,7 @@ export default function NeedListClientView({
   const [refreshing, setRefreshing] = useState(false);
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const itemInputRef = useRef<HTMLInputElement>(null);

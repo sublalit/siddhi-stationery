@@ -5,7 +5,13 @@ import { getNeedListData } from '@/lib/actions/needList';
 export const revalidate = 0;
 
 export default async function NeedListPage() {
-  const { items, suggestions } = await getNeedListData();
+  const { items, suggestions, error } = await getNeedListData();
 
-  return <NeedListClientView initialItems={items} suggestions={suggestions} />;
+  return (
+    <NeedListClientView
+      initialItems={items}
+      suggestions={suggestions}
+      initialError={error ?? null}
+    />
+  );
 }

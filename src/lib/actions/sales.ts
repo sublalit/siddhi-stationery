@@ -908,75 +908,107 @@ export async function getTodaySalesStats(userRole?: string) {
     const { start, end, normalized } = getDayBounds();
     const scope = await getScopeWhere();
 
-    // Fetch today's transactions, expenses, today's udhar settlements, and all outstanding receivables
-    const [transactions, expenses, pendingReceivables, todaySettlements] = await Promise.all([
-      prisma.transaction.findMany({
-        where: {
-          ...scope,
-          createdAt: {
-            gte: start,
-            lte: end,
-          },
-        },
-        include: {
-          settlements: {
-            orderBy: { settledAt: 'desc' },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      prisma.expense.findMany({
-        where: {
-          ...scope,
-          createdAt: {
-            gte: start,
-            lte: end,
-          },
-        },
-        include: {
-          addedBy: {
-            select: { name: true, email: true, role: true },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      prisma.transaction.findMany({
-        where: {
-          ...scope,
-          isVoid: false,
-          pendingAmount: {
-            gt: 0,
-          },
-        },
-        include: {
-          settlements: {
-            orderBy: { settledAt: 'desc' },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      prisma.udharSettlement.findMany({
-        where: {
-          ...scope,
-          settledAt: {
-            gte: start,
-            lte: end,
-          },
-        },
-        include: {
-          transaction: {
-            select: {
-              id: true,
-              customerName: true,
-              customerPhone: true,
-              note: true,
-              totalAmount: true,
+    // Fetch today's transactions, expenses, all outstanding receivables, today's settlements, AND today's ledger in ONE parallel wave
+    const [transactions, expenses, pendingReceivables, todaySettlements, existingLedger] =
+      await Promise.all([
+        prisma.transaction.findMany({
+          where: {
+            ...scope,
+            createdAt: {
+              gte: start,
+              lte: end,
             },
           },
-        },
-        orderBy: { settledAt: 'desc' },
-      }),
-    ]);
+          select: {
+            id: true,
+            amount: true,
+            totalAmount: true,
+            pendingAmount: true,
+            customerName: true,
+            customerPhone: true,
+            paymentStatus: true,
+            paymentMode: true,
+            note: true,
+            isVoid: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.expense.findMany({
+          where: {
+            ...scope,
+            createdAt: {
+              gte: start,
+              lte: end,
+            },
+          },
+          select: {
+            id: true,
+            amount: true,
+            reason: true,
+            createdAt: true,
+            addedBy: {
+              select: { name: true, email: true, role: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.transaction.findMany({
+          where: {
+            ...scope,
+            isVoid: false,
+            pendingAmount: {
+              gt: 0,
+            },
+          },
+          select: {
+            id: true,
+            pendingAmount: true,
+          },
+        }),
+        prisma.udharSettlement.findMany({
+          where: {
+            ...scope,
+            settledAt: {
+              gte: start,
+              lte: end,
+            },
+          },
+          select: {
+            id: true,
+            amount: true,
+            paymentMode: true,
+            settledAt: true,
+          },
+          orderBy: { settledAt: 'desc' },
+        }),
+        prisma.dailyLedger.findFirst({
+          where: {
+            ...scope,
+            date: {
+              gte: start,
+              lte: end,
+            },
+          },
+          select: {
+            id: true,
+            date: true,
+            openingBalance: true,
+            totalCash: true,
+            totalUPI: true,
+            totalSales: true,
+            totalExpenses: true,
+            netExpectedCash: true,
+            totalReceivables: true,
+            isManualEntry: true,
+            isShopClosed: true,
+            closedReason: true,
+            closedByRole: true,
+            createdAt: true,
+          },
+        }),
+      ]);
 
     let salesCashToday = 0;
     let salesUpiToday = 0;
@@ -1032,17 +1064,6 @@ export async function getTodaySalesStats(userRole?: string) {
     const allPendingTotal = roundMoney(
       pendingReceivables.reduce((sum, tx) => sum + (Number(tx.pendingAmount) || 0), 0)
     );
-
-    // Check if day is already in DailyLedger (for opening balance or closure)
-    const existingLedger = await prisma.dailyLedger.findFirst({
-      where: {
-        ...scope,
-        date: {
-          gte: start,
-          lte: end,
-        },
-      },
-    });
 
     const openingBalance = existingLedger?.openingBalance ?? 0;
     // Formula: Net Cash in Drawer = (Opening Cash + Cash Collected Today) - Total Expenses
@@ -1142,74 +1163,98 @@ export async function checkPendingDayClosings(userRole?: string) {
     const { start: todayStart } = getDayBounds(new Date());
     const scope = await getScopeWhere();
 
-    // Find all transactions before today
-    const pastTransactions = await prisma.transaction.findMany({
-      where: {
-        ...scope,
-        createdAt: {
-          lt: todayStart,
+    // Fetch all past records & existing ledgers in ONE parallel round-trip (eliminates N+1 per-day queries)
+    const [pastTransactions, pastExpenses, pastSettlements, pastLedgers] = await Promise.all([
+      prisma.transaction.findMany({
+        where: {
+          ...scope,
+          createdAt: {
+            lt: todayStart,
+          },
+          isVoid: false,
         },
-        isVoid: false,
-      },
-      select: {
-        id: true,
-        amount: true,
-        pendingAmount: true,
-        paymentMode: true,
-        isVoid: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    // Find all expenses before today
-    const pastExpenses = await prisma.expense.findMany({
-      where: {
-        ...scope,
-        createdAt: {
-          lt: todayStart,
+        select: {
+          id: true,
+          amount: true,
+          pendingAmount: true,
+          paymentMode: true,
+          createdAt: true,
         },
-      },
-      select: {
-        id: true,
-        amount: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    // Find all Udhar settlements collected before today
-    const pastSettlements = await prisma.udharSettlement.findMany({
-      where: {
-        ...scope,
-        settledAt: {
-          lt: todayStart,
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.expense.findMany({
+        where: {
+          ...scope,
+          createdAt: {
+            lt: todayStart,
+          },
         },
-      },
-      select: {
-        id: true,
-        amount: true,
-        paymentMode: true,
-        settledAt: true,
-      },
-      orderBy: { settledAt: 'desc' },
-    });
+        select: {
+          id: true,
+          amount: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.udharSettlement.findMany({
+        where: {
+          ...scope,
+          settledAt: {
+            lt: todayStart,
+          },
+        },
+        select: {
+          id: true,
+          amount: true,
+          paymentMode: true,
+          settledAt: true,
+        },
+        orderBy: { settledAt: 'desc' },
+      }),
+      prisma.dailyLedger.findMany({
+        where: {
+          ...scope,
+          date: {
+            lt: todayStart,
+          },
+        },
+        select: {
+          date: true,
+          openingBalance: true,
+          totalSales: true,
+          totalCash: true,
+          totalReceivables: true,
+          isShopClosed: true,
+        },
+      }),
+    ]);
 
-    // Group dates by YYYY-MM-DD
+    const toDateKey = (input: Date | string) => {
+      const d = new Date(input);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    // Index existing ledgers by YYYY-MM-DD in O(n) for instant lookup
+    const ledgerByDateKey = new Map<string, (typeof pastLedgers)[number]>();
+    for (const ledger of pastLedgers) {
+      ledgerByDateKey.set(toDateKey(ledger.date), ledger);
+    }
+
+    // Group activity dates by YYYY-MM-DD
     const dateMap = new Map<string, Date>();
     for (const tx of pastTransactions) {
       const d = new Date(tx.createdAt);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const key = toDateKey(d);
       if (!dateMap.has(key)) dateMap.set(key, d);
     }
     for (const exp of pastExpenses) {
       const d = new Date(exp.createdAt);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const key = toDateKey(d);
       if (!dateMap.has(key)) dateMap.set(key, d);
     }
     for (const st of pastSettlements) {
       const d = new Date(st.settledAt);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const key = toDateKey(d);
       if (!dateMap.has(key)) dateMap.set(key, d);
     }
 
@@ -1217,17 +1262,7 @@ export async function checkPendingDayClosings(userRole?: string) {
 
     for (const [dateKey, sampleDate] of dateMap.entries()) {
       const { start, end, normalized } = getDayBounds(sampleDate);
-
-      // Check if DailyLedger already exists and is closed for this day
-      const existingLedger = await prisma.dailyLedger.findFirst({
-        where: {
-          ...scope,
-          date: {
-            gte: start,
-            lte: end,
-          },
-        },
-      });
+      const existingLedger = ledgerByDateKey.get(dateKey);
 
       // If no ledger, or ledger is just an unclosed draft (and not marked Shop Closed / Holiday)
       if (
@@ -1492,6 +1527,22 @@ export async function getDailyLedgerHistory(
           gte: start,
           lte: end,
         },
+      },
+      select: {
+        id: true,
+        date: true,
+        openingBalance: true,
+        totalCash: true,
+        totalUPI: true,
+        totalSales: true,
+        totalExpenses: true,
+        netExpectedCash: true,
+        totalReceivables: true,
+        isManualEntry: true,
+        isShopClosed: true,
+        closedReason: true,
+        closedByRole: true,
+        createdAt: true,
       },
       orderBy: { date: 'desc' },
     });
