@@ -8,6 +8,17 @@ export type PaymentModeType = 'CASH' | 'UPI';
 export type SalePaymentStatusType = 'PAID' | 'PARTIAL' | 'CREDIT' | 'SETTLED';
 export type UdharFilterType = 'ALL' | 'PENDING' | 'PARTIAL' | 'SETTLED';
 
+export interface QuickSaleProductOption {
+  id: string;
+  name: string;
+  sku: string;
+  barcode?: string | null;
+  sellingPrice: number;
+  currentStock: number;
+  minStock: number;
+  unit: string;
+}
+
 export interface CreateQuickTransactionInput {
   amount: number; // Total sale bill amount (e.g. ₹200)
   paymentMode: PaymentModeType;
@@ -16,6 +27,40 @@ export interface CreateQuickTransactionInput {
   receivedAmount?: number; // Amount actually received now (e.g. ₹120); defaults to full amount
   customerName?: string; // Required when pending balance > 0
   customerPhone?: string; // Optional 10-digit Indian mobile number
+  productId?: string | null; // Optional linked product to auto-deduct stock
+  quantity?: number; // Quantity sold when linked to a product (defaults to 1)
+  performedBy?: string; // Operator label for InventoryLog
+}
+
+/**
+ * Fetch lightweight product list for the optional Quick Sale searchable dropdown
+ * Accessible to STAFF, MANAGER, and ADMIN
+ */
+export async function getQuickSaleProducts(): Promise<{
+  success: boolean;
+  products: QuickSaleProductOption[];
+}> {
+  try {
+    const scope = await getScopeWhere();
+    const products = await prisma.product.findMany({
+      where: scope,
+      select: {
+        id: true,
+        name: true,
+        sku: true,
+        barcode: true,
+        sellingPrice: true,
+        currentStock: true,
+        minStock: true,
+        unit: true,
+      },
+      orderBy: { name: 'asc' },
+    });
+    return { success: true, products };
+  } catch (error) {
+    console.error('getQuickSaleProducts error:', error);
+    return { success: false, products: [] };
+  }
 }
 
 export interface SettleUdharInput {
@@ -107,32 +152,143 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
     const paymentStatus: SalePaymentStatusType =
       pendingAmount <= 0 ? 'PAID' : receivedAmount <= 0 ? 'CREDIT' : 'PARTIAL';
 
+    const linkedProductId = data.productId?.trim() || null;
+    const rawQty = linkedProductId ? Number(data.quantity ?? 1) : 0;
+
+    if (linkedProductId && (!Number.isInteger(rawQty) || rawQty < 1)) {
+      return {
+        success: false,
+        error: 'Quantity must be a whole number of at least 1.',
+      };
+    }
+
     const scope = await getScopeWhere();
-    const transaction = await prisma.transaction.create({
-      data: {
-        // `amount` strictly stores cash/UPI RECEIVED NOW so EOD drawer math only counts collected money.
-        amount: receivedAmount,
-        totalAmount,
-        pendingAmount,
-        customerName: trimmedCustomer || null,
-        customerPhone: normalizedPhone || null,
-        paymentStatus,
-        isDemo: scope.isDemo,
-        paymentMode: data.paymentMode,
-        note: trimmedNote || null,
-      },
-      include: {
-        settlements: {
-          orderBy: { settledAt: 'desc' },
+
+    if (!linkedProductId) {
+      const transaction = await prisma.transaction.create({
+        data: {
+          // `amount` strictly stores cash/UPI RECEIVED NOW so EOD drawer math only counts collected money.
+          amount: receivedAmount,
+          totalAmount,
+          pendingAmount,
+          customerName: trimmedCustomer || null,
+          customerPhone: normalizedPhone || null,
+          paymentStatus,
+          isDemo: scope.isDemo,
+          paymentMode: data.paymentMode,
+          note: trimmedNote || null,
         },
-      },
+        include: {
+          settlements: {
+            orderBy: { settledAt: 'desc' },
+          },
+        },
+      });
+
+      revalidatePath('/quick-sale');
+      revalidatePath('/daily-sales');
+      revalidatePath('/');
+
+      return { success: true, transaction, stockInfo: null };
+    }
+
+    // Product-linked Quick Sale: atomically decrement stock (prevent negative stock) & log InventoryLog + EOD Transaction
+    const { transaction, stockInfo } = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.findFirst({
+        where: { id: linkedProductId, ...scope },
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          currentStock: true,
+          minStock: true,
+          unit: true,
+        },
+      });
+
+      if (!product) {
+        throw new Error('Selected product was not found.');
+      }
+
+      const decremented = await tx.product.updateMany({
+        where: {
+          id: product.id,
+          ...scope,
+          currentStock: { gte: rawQty },
+        },
+        data: {
+          currentStock: { decrement: rawQty },
+        },
+      });
+
+      if (decremented.count === 0) {
+        throw new Error(
+          `Insufficient stock for ${product.name} (${product.currentStock} ${product.unit} available, ${rawQty} requested).`
+        );
+      }
+
+      const remainingStock = product.currentStock - rawQty;
+      const effectiveNote =
+        trimmedNote || `${product.name} (${product.sku}) × ${rawQty}`;
+
+      const createdTx = await tx.transaction.create({
+        data: {
+          amount: receivedAmount,
+          totalAmount,
+          pendingAmount,
+          customerName: trimmedCustomer || null,
+          customerPhone: normalizedPhone || null,
+          paymentStatus,
+          isDemo: scope.isDemo,
+          paymentMode: data.paymentMode,
+          note: effectiveNote,
+          productId: product.id,
+          quantitySold: rawQty,
+        },
+        include: {
+          settlements: {
+            orderBy: { settledAt: 'desc' },
+          },
+        },
+      });
+
+      await tx.inventoryLog.create({
+        data: {
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          type: 'Stock Out',
+          quantity: rawQty,
+          remaining: remainingStock,
+          unitPrice: roundMoney(totalAmount / rawQty),
+          reason: pendingAmount > 0 ? 'Quick Sale (Partial / Udhar)' : 'Quick Sale',
+          referenceId: createdTx.id,
+          performedBy: data.performedBy || 'Counter Staff',
+          isDemo: scope.isDemo,
+        },
+      });
+
+      return {
+        transaction: createdTx,
+        stockInfo: {
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          quantitySold: rawQty,
+          remainingStock,
+          minStock: product.minStock,
+          unit: product.unit,
+          isLowStock: remainingStock <= product.minStock,
+        },
+      };
     });
 
     revalidatePath('/quick-sale');
     revalidatePath('/daily-sales');
+    revalidatePath('/products');
     revalidatePath('/');
 
-    return { success: true, transaction };
+    return { success: true, transaction, stockInfo };
   } catch (error: any) {
     console.error('createQuickTransaction error:', error);
     return { success: false, error: error.message || 'Failed to record transaction' };
@@ -167,15 +323,48 @@ export async function voidSale(id: string, userRole?: string) {
       };
     }
 
-    const updated = await prisma.transaction.update({
-      where: { id },
-      data: {
-        isVoid: true,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const voidedTx = await tx.transaction.update({
+        where: { id },
+        data: {
+          isVoid: true,
+        },
+      });
+
+      if (existing.productId && existing.quantitySold && existing.quantitySold > 0) {
+        const product = await tx.product.findFirst({
+          where: { id: existing.productId, ...scope },
+          select: { id: true, name: true, sku: true, currentStock: true },
+        });
+        if (product) {
+          const updatedProduct = await tx.product.update({
+            where: { id: product.id },
+            data: { currentStock: { increment: existing.quantitySold } },
+            select: { currentStock: true },
+          });
+          await tx.inventoryLog.create({
+            data: {
+              productId: product.id,
+              productName: product.name,
+              sku: product.sku,
+              type: 'Stock In',
+              quantity: existing.quantitySold,
+              remaining: updatedProduct.currentStock,
+              reason: 'Quick Sale Voided (Stock Restored)',
+              referenceId: existing.id,
+              performedBy: userRole || 'Counter Staff',
+              isDemo: scope.isDemo,
+            },
+          });
+        }
+      }
+
+      return voidedTx;
     });
 
     revalidatePath('/quick-sale');
     revalidatePath('/daily-sales');
+    revalidatePath('/products');
     revalidatePath('/');
 
     return { success: true, transaction: updated };

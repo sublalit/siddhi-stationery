@@ -20,6 +20,8 @@ import RecordPurchaseModal from '@/components/products/RecordPurchaseModal';
 import ViewProductModal from '@/components/products/ViewProductModal';
 import PurchaseHistoryModal from '@/components/products/PurchaseHistoryModal';
 import PriceHistoryModal from '@/components/products/PriceHistoryModal';
+import QuickSaleModal from '@/components/sales/QuickSaleModal';
+import type { QuickSaleProductOption } from '@/lib/actions/sales';
 import { useAuth } from '@/lib/authContext';
 import { ShieldAlert } from 'lucide-react';
 import {
@@ -58,6 +60,18 @@ function ProductsContent() {
   const [viewingProduct, setViewingProduct] = useState<any | null>(null);
   const [purchasesModalProduct, setPurchasesModalProduct] = useState<any | null>(null);
   const [pricesModalProduct, setPricesModalProduct] = useState<any | null>(null);
+  const [quickSellProduct, setQuickSellProduct] = useState<QuickSaleProductOption | null>(null);
+
+  const mapToQuickSaleOption = (prod: any): QuickSaleProductOption => ({
+    id: prod.id || prod._id,
+    name: prod.name,
+    sku: prod.sku,
+    barcode: prod.barcode ?? null,
+    sellingPrice: Number(prod.sellingPrice) || 0,
+    currentStock: Number(prod.currentStock) || 0,
+    minStock: Number(prod.minStock) || 5,
+    unit: prod.unit || 'units',
+  });
 
   useEffect(() => {
     if (initialStockParam !== 'all') setSelectedStock(initialStockParam);
@@ -301,6 +315,7 @@ function ProductsContent() {
               onDelete={handleDeleteProduct}
               onOpenPurchases={(prod) => setPurchasesModalProduct(prod)}
               onOpenPrices={(prod) => setPricesModalProduct(prod)}
+              onQuickSell={(prod) => setQuickSellProduct(mapToQuickSaleOption(prod))}
             />
           ))}
         </div>
@@ -355,6 +370,16 @@ function ProductsContent() {
         product={purchasingProduct}
         products={products}
         onSave={handleRecordPurchaseSave}
+      />
+
+      <QuickSaleModal
+        isOpen={Boolean(quickSellProduct)}
+        onClose={() => setQuickSellProduct(null)}
+        initialProduct={quickSellProduct}
+        products={products.map(mapToQuickSaleOption)}
+        onSaleSaved={async () => {
+          await fetchProductData();
+        }}
       />
     </div>
   );

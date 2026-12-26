@@ -21,9 +21,13 @@ import {
   Phone,
   MessageCircle,
   Search,
+  Package,
+  Minus,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   createQuickTransaction,
+  getQuickSaleProducts,
   getRecentTransactions,
   getQuickNotePresets,
   createQuickNotePreset,
@@ -31,6 +35,7 @@ import {
   voidSale,
   togglePaymentMode,
   QuickNotePresetItem,
+  QuickSaleProductOption,
   PaymentModeType,
   UdharFilterType,
 } from '@/lib/actions/sales';
@@ -49,6 +54,8 @@ import {
 interface QuickSaleFormProps {
   onTransactionSaved?: () => void;
   showRecentFeed?: boolean;
+  initialProduct?: QuickSaleProductOption | null;
+  initialProducts?: QuickSaleProductOption[];
 }
 
 const COMMON_PRESETS = [5, 10, 20, 50, 100, 200, 500];
@@ -125,10 +132,27 @@ function PaymentBadge3D({ mode, isVoid, isFlipping }: PaymentBadge3DProps) {
   );
 }
 
-export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = true }: QuickSaleFormProps) {
+export default function QuickSaleForm({
+  onTransactionSaved,
+  showRecentFeed = true,
+  initialProduct = null,
+  initialProducts,
+}: QuickSaleFormProps) {
   const { role } = useAuth();
-  const [amount, setAmount] = useState<string>('');
+  const [amount, setAmount] = useState<string>(() =>
+    initialProduct ? String(Number(initialProduct.sellingPrice || 0)) : ''
+  );
   const [note, setNote] = useState<string>('');
+  const [productOptions, setProductOptions] = useState<QuickSaleProductOption[]>(
+    initialProducts ?? (initialProduct ? [initialProduct] : [])
+  );
+  const [loadingProducts, setLoadingProducts] = useState(false);
+  const [selectedProduct, setSelectedProduct] = useState<QuickSaleProductOption | null>(
+    initialProduct
+  );
+  const [productQuery, setProductQuery] = useState('');
+  const [showProductDropdown, setShowProductDropdown] = useState(false);
+  const [quantity, setQuantity] = useState<number>(1);
   const [isPartialPayment, setIsPartialPayment] = useState<boolean>(false);
   const [receivedNow, setReceivedNow] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
@@ -143,6 +167,16 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
     pendingAmount: number;
     mode: PaymentModeType;
     customerName?: string;
+    stockInfo?: {
+      productId: string;
+      productName: string;
+      sku: string;
+      quantitySold: number;
+      remainingStock: number;
+      minStock: number;
+      unit: string;
+      isLowStock: boolean;
+    } | null;
   } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
@@ -165,6 +199,24 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
   const noteInputRef = useRef<HTMLInputElement>(null);
   const newPresetInputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const productDropdownRef = useRef<HTMLDivElement>(null);
+
+  const loadProducts = async () => {
+    try {
+      setLoadingProducts(true);
+      const res = await getQuickSaleProducts();
+      if (res.success) {
+        setProductOptions(res.products);
+        setSelectedProduct((prev) =>
+          prev ? res.products.find((p) => p.id === prev.id) || prev : null
+        );
+      }
+    } catch (err) {
+      console.error('Failed to load quick sale products', err);
+    } finally {
+      setLoadingProducts(false);
+    }
+  };
 
   // Load presets from DB
   const loadPresets = async () => {
@@ -278,14 +330,18 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
 
 
   useEffect(() => {
-    loadRecent('ALL', '');
+    if (showRecentFeed) loadRecent('ALL', '');
     loadPresets();
+    if (!initialProducts || initialProducts.length === 0) {
+      loadProducts();
+    }
     // Auto-focus amount on mount
     amountInputRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
+    if (!showRecentFeed) return;
     const timer = setTimeout(() => {
       loadRecent(recentFilter, recentSearch);
     }, 180);
@@ -293,7 +349,7 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recentFilter, recentSearch]);
 
-  // Handle outside click for autocomplete dropdown
+  // Handle outside click for autocomplete dropdowns
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (
@@ -305,10 +361,53 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
         setShowDropdown(false);
         setHighlightedIndex(-1);
       }
+      if (
+        productDropdownRef.current &&
+        !productDropdownRef.current.contains(event.target as Node)
+      ) {
+        setShowProductDropdown(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  const filteredProductOptions = productOptions.filter((p) => {
+    const q = productQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      p.sku.toLowerCase().includes(q) ||
+      (p.barcode ? p.barcode.toLowerCase().includes(q) : false)
+    );
+  });
+
+  const handleSelectProduct = (product: QuickSaleProductOption) => {
+    setSelectedProduct(product);
+    setQuantity(1);
+    setAmount(String(Number((Number(product.sellingPrice) || 0).toFixed(2))));
+    setProductQuery('');
+    setShowProductDropdown(false);
+    setErrorMessage(null);
+    amountInputRef.current?.focus();
+  };
+
+  const handleClearProduct = () => {
+    setSelectedProduct(null);
+    setQuantity(1);
+    setProductQuery('');
+    setAmount('');
+    amountInputRef.current?.focus();
+  };
+
+  const handleQuantityChange = (nextQtyRaw: number) => {
+    const safeQty = Math.max(1, Math.floor(nextQtyRaw || 1));
+    setQuantity(safeQty);
+    if (selectedProduct) {
+      const unitPrice = Number(selectedProduct.sellingPrice) || 0;
+      setAmount(String(Number((unitPrice * safeQty).toFixed(2))));
+    }
+  };
 
   // Append preset to note input with comma-separation
   const handleAppendPreset = (presetText: string) => {
@@ -475,6 +574,13 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
       return;
     }
 
+    if (selectedProduct && selectedProduct.currentStock < quantity) {
+      setErrorMessage(
+        `Insufficient stock for ${selectedProduct.name} (${selectedProduct.currentStock} ${selectedProduct.unit} left, ${quantity} selected).`
+      );
+      return;
+    }
+
     try {
       setSubmittingMode(mode);
       const res = await createQuickTransaction({
@@ -485,11 +591,28 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
         receivedAmount: isPartialPayment ? finalReceived : undefined,
         customerName: trimmedCustomer || undefined,
         customerPhone: cleanedPhone || undefined,
+        productId: selectedProduct?.id ?? null,
+        quantity: selectedProduct ? quantity : undefined,
+        performedBy: role,
       });
 
       if (!res.success) {
         setErrorMessage(res.error || 'Failed to save transaction');
         return;
+      }
+
+      const returnedStockInfo =
+        'stockInfo' in res && res.stockInfo ? res.stockInfo : null;
+
+      // Update local product stock count immediately so subsequent sales reflect real stock
+      if (returnedStockInfo) {
+        setProductOptions((prev) =>
+          prev.map((p) =>
+            p.id === returnedStockInfo.productId
+              ? { ...p, currentStock: returnedStockInfo.remainingStock }
+              : p
+          )
+        );
       }
 
       // Success feedback
@@ -499,21 +622,25 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
         pendingAmount: pendingBalance,
         mode,
         customerName: trimmedCustomer || undefined,
+        stockInfo: returnedStockInfo,
       });
       setAmount('');
       setNote('');
+      setSelectedProduct(null);
+      setQuantity(1);
+      setProductQuery('');
       setIsPartialPayment(false);
       setReceivedNow('');
       setCustomerName('');
       setCustomerPhone('');
 
-      // Auto-dismiss success alert after 4 seconds
+      // Auto-dismiss success alert after 5 seconds (longer when stock warning is shown)
       setTimeout(() => {
         setLastSuccess(null);
-      }, 4000);
+      }, returnedStockInfo?.isLowStock ? 6000 : 4000);
 
-      // Refresh recent list
-      loadRecent();
+      // Refresh recent list & notify parent
+      if (showRecentFeed) loadRecent();
       onTransactionSaved?.();
 
       // Refocus back to input for rapid next sale
@@ -620,6 +747,25 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
                     </p>
                   </>
                 )}
+                {lastSuccess.stockInfo && (
+                  <p
+                    className={`mt-1.5 text-xs font-bold inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                      lastSuccess.stockInfo.isLowStock
+                        ? 'bg-amber-100 border-amber-300 text-amber-900'
+                        : 'bg-white/80 border-emerald-200 text-emerald-800'
+                    }`}
+                  >
+                    {lastSuccess.stockInfo.isLowStock && (
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    )}
+                    <span>
+                      Stock deducted: −{lastSuccess.stockInfo.quantitySold}{' '}
+                      {lastSuccess.stockInfo.unit} of {lastSuccess.stockInfo.productName} (
+                      {lastSuccess.stockInfo.remainingStock} left
+                      {lastSuccess.stockInfo.isLowStock ? ' — Low Stock Warning' : ''})
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -631,6 +777,169 @@ export default function QuickSaleForm({ onTransactionSaved, showRecentFeed = tru
               <p className="text-sm font-semibold">{errorMessage}</p>
             </div>
           )}
+
+          {/* Optional Product Link (Auto-Deducts Stock) */}
+          <div className="space-y-2" ref={productDropdownRef}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                <Package className="w-3.5 h-3.5 text-[#00aeef]" />
+                <span>Select Product (Optional — auto-deducts stock)</span>
+              </label>
+              {loadingProducts && (
+                <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Loading products...
+                </span>
+              )}
+            </div>
+
+            {selectedProduct ? (
+              <div className="p-3 rounded-2xl bg-cyan-50/70 border border-cyan-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                      {selectedProduct.name}
+                    </span>
+                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-white border border-cyan-200 text-slate-600 shrink-0">
+                      {selectedProduct.sku}
+                    </span>
+                    {selectedProduct.currentStock === 0 ? (
+                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 shrink-0">
+                        Out of Stock
+                      </span>
+                    ) : selectedProduct.currentStock <= selectedProduct.minStock ? (
+                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                        Low Stock ({selectedProduct.currentStock} left)
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
+                        {selectedProduct.currentStock} {selectedProduct.unit} left
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Unit price: <strong className="font-mono">₹{Number(selectedProduct.sellingPrice).toFixed(2)}</strong> • Sale amount auto-fills below (still editable for discounts)
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {/* Quantity Stepper */}
+                  <div className="inline-flex items-center bg-white border border-cyan-200 rounded-xl shadow-2xs overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => handleQuantityChange(quantity - 1)}
+                      disabled={quantity <= 1 || submittingMode !== null}
+                      className="p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                      aria-label="Decrease quantity"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      value={quantity}
+                      onChange={(e) => handleQuantityChange(parseInt(e.target.value, 10))}
+                      className="w-11 text-center text-xs font-black text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      aria-label="Quantity"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleQuantityChange(quantity + 1)}
+                      disabled={
+                        submittingMode !== null ||
+                        (selectedProduct.currentStock > 0 && quantity >= selectedProduct.currentStock)
+                      }
+                      className="p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                      aria-label="Increase quantity"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleClearProduct}
+                    className="p-2 rounded-xl bg-white border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors cursor-pointer"
+                    title="Unlink product (amount-only Quick Sale)"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={productQuery}
+                  onFocus={() => setShowProductDropdown(true)}
+                  onChange={(e) => {
+                    setProductQuery(e.target.value);
+                    setShowProductDropdown(true);
+                  }}
+                  placeholder="Search product by name, SKU (e.g. PPR-181), or barcode..."
+                  className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#00aeef] text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none transition-all"
+                  autoComplete="off"
+                />
+                {showProductDropdown && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white rounded-xl shadow-xl border border-slate-200 py-1 max-h-56 overflow-y-auto">
+                    {filteredProductOptions.length === 0 ? (
+                      <div className="px-3 py-3 text-xs text-slate-400 text-center">
+                        No matching products found. You can still record an amount-only sale below.
+                      </div>
+                    ) : (
+                      filteredProductOptions.slice(0, 30).map((prod) => {
+                        const outOfStock = prod.currentStock <= 0;
+                        const lowStock = !outOfStock && prod.currentStock <= prod.minStock;
+                        return (
+                          <button
+                            key={prod.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectProduct(prod);
+                            }}
+                            className="w-full px-3 py-2 text-left hover:bg-cyan-50 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer border-b last:border-b-0 border-slate-50"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-800 truncate">{prod.name}</div>
+                              <div className="text-[10px] font-mono text-slate-400">
+                                SKU: {prod.sku}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="font-extrabold text-[#00aeef] font-mono">
+                                ₹{Number(prod.sellingPrice).toFixed(2)}
+                              </div>
+                              <div
+                                className={`text-[10px] font-bold ${
+                                  outOfStock
+                                    ? 'text-red-600'
+                                    : lowStock
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                }`}
+                              >
+                                {outOfStock
+                                  ? 'Out of stock'
+                                  : `${prod.currentStock} ${prod.unit}`}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedProduct && selectedProduct.currentStock < quantity && (
+              <p className="text-[11px] font-bold text-red-600 flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Only {selectedProduct.currentStock} {selectedProduct.unit} available in stock. Reduce quantity or restock first.
+              </p>
+            )}
+          </div>
 
           {/* Large Number Input for Amount */}
           <div className="space-y-2">

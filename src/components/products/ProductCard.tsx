@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Eye, Edit3, Trash2, Clock, TrendingUp, ShieldAlert, X, ZoomIn } from 'lucide-react';
+import { Eye, Edit3, Trash2, Clock, TrendingUp, ShieldAlert, X, ZoomIn, Zap } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 
 interface ProductCardProps {
@@ -11,6 +11,7 @@ interface ProductCardProps {
   onDelete: (id: string) => void;
   onOpenPurchases: (product: any) => void;
   onOpenPrices: (product: any) => void;
+  onQuickSell?: (product: any) => void;
 }
 
 export default function ProductCard({
@@ -20,6 +21,7 @@ export default function ProductCard({
   onDelete,
   onOpenPurchases,
   onOpenPrices,
+  onQuickSell,
 }: ProductCardProps) {
   const { isStaff } = useAuth();
   const [isImageOpen, setIsImageOpen] = useState(false);
@@ -104,14 +106,31 @@ export default function ProductCard({
             </span>
           </div>
 
-          {/* Price & Location */}
-          <div className="pt-2 flex items-baseline justify-between">
-            <span className="text-xl font-extrabold text-[#00aeef]">
-              ₹{sellingPrice}
-            </span>
-            <span className="text-xs text-slate-500 font-mono">
-              {product.rackLocation || 'A1-B1-S1'}
-            </span>
+          {/* Price, Location & Quick Sell */}
+          <div className="pt-2 flex items-center justify-between gap-2">
+            <div>
+              <span className="text-xl font-extrabold text-[#00aeef] block leading-tight">
+                ₹{sellingPrice}
+              </span>
+              <span className="text-[11px] text-slate-500 font-mono">
+                {product.rackLocation || 'A1-B1-S1'}
+              </span>
+            </div>
+            {onQuickSell && (
+              <button
+                type="button"
+                onClick={() => onQuickSell(product)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#00aeef] to-[#0284c7] hover:from-cyan-500 hover:to-sky-600 text-white text-[11px] font-bold shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
+                title={
+                  stock <= 0
+                    ? `${product.name} is out of stock`
+                    : `Quick sell ${product.name} (auto-deducts stock)`
+                }
+              >
+                <Zap className="w-3 h-3 fill-white" />
+                <span>Quick Sell</span>
+              </button>
+            )}
           </div>
 
           {/* Category */}

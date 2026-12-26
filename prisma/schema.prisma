@@ -90,6 +90,7 @@ model Product {
   isDemo           Boolean        @default(false)
   inventoryLogs    InventoryLog[]
   invoiceItems     InvoiceItem[]
+  quickSales       Transaction[]
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 
@@ -201,6 +202,9 @@ model Transaction {
   note          String?
   isVoid        Boolean           @default(false)
   isDemo        Boolean           @default(false)
+  productId     String?
+  product       Product?          @relation(fields: [productId], references: [id], onDelete: SetNull)
+  quantitySold  Int?
   settlements   UdharSettlement[]
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @default(now()) @updatedAt
@@ -208,6 +212,7 @@ model Transaction {
   @@index([isDemo, createdAt])
   @@index([isDemo, paymentStatus])
   @@index([isDemo, customerPhone])
+  @@index([productId])
 }
 
 model UdharSettlement {
