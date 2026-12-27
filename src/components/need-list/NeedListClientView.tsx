@@ -29,7 +29,10 @@ import {
   clearPurchasedNeedItems,
   getNeedListData,
   type InventorySuggestionItem,
+  type SimpleCatalogOption,
 } from '@/lib/actions/needList';
+import { useAuth } from '@/lib/authContext';
+import AddNeedItemToProductModal from '@/components/need-list/AddNeedItemToProductModal';
 import {
   exportNeedListToPdf,
   formatNeedListForWhatsApp,
@@ -44,6 +47,8 @@ const QUICK_UNIT_SUFFIXES = ['pcs', 'boxes', 'packs', 'reams', 'bundles'] as con
 interface NeedListClientViewProps {
   initialItems: NeedItemDTO[];
   suggestions: InventorySuggestionItem[];
+  categories?: SimpleCatalogOption[];
+  vendors?: SimpleCatalogOption[];
   initialError?: string | null;
 }
 
@@ -61,11 +66,19 @@ function sortNeedItems(items: NeedItemDTO[]): NeedItemDTO[] {
 
 export default function NeedListClientView({
   initialItems,
-  suggestions,
+  suggestions: initialSuggestions,
+  categories: initialCategories = [],
+  vendors: initialVendors = [],
   initialError = null,
 }: NeedListClientViewProps) {
+  const { role } = useAuth();
   const [items, setItems] = useState<NeedItemDTO[]>(() => sortNeedItems(initialItems));
+  const [suggestions, setSuggestions] = useState<InventorySuggestionItem[]>(initialSuggestions);
+  const [categories, setCategories] = useState<SimpleCatalogOption[]>(initialCategories);
+  const [vendors, setVendors] = useState<SimpleCatalogOption[]>(initialVendors);
   const [activeFilter, setActiveFilter] = useState<FilterTab>('PENDING');
+  const [syncOnPurchased, setSyncOnPurchased] = useState(true);
+  const [productModalItem, setProductModalItem] = useState<NeedItemDTO | null>(null);
 
   // Quick Add Form State
   const [itemName, setItemName] = useState('');
@@ -183,6 +196,9 @@ export default function NeedListClientView({
       const res = await getNeedListData();
       if (res.success) {
         setItems(sortNeedItems(res.items));
+        setSuggestions(res.suggestions);
+        setCategories(res.categories);
+        setVendors(res.vendors);
       } else {
         setErrorMsg(res.error || 'Failed to refresh need list');
       }
@@ -246,8 +262,7 @@ export default function NeedListClientView({
     }
   };
 
-  const handleTogglePurchased = async (item: NeedItemDTO) => {
-    const nextValue = !item.isPurchased;
+  const executeTogglePurchased = async (item: NeedItemDTO, nextValue: boolean, syncToProducts: boolean) => {
     setErrorMsg(null);
     setTogglingId(item.id);
 
@@ -261,7 +276,10 @@ export default function NeedListClientView({
     );
 
     try {
-      const res = await toggleNeedItemPurchased(item.id, nextValue);
+      const res = await toggleNeedItemPurchased(item.id, nextValue, {
+        syncToProducts,
+        performedBy: role,
+      });
       if (!res.success || !res.item) {
         // Revert on failure
         setItems((prev) =>
@@ -276,6 +294,21 @@ export default function NeedListClientView({
         setItems((prev) =>
           sortNeedItems(prev.map((entry) => (entry.id === item.id ? res.item! : entry)))
         );
+        if (res.stockSynced) {
+          const synced = res.stockSynced;
+          setSuggestions((prev) =>
+            prev.map((s) =>
+              s.id === synced.productId ? { ...s, currentStock: synced.remainingStock } : s
+            )
+          );
+          showTransientSuccess(
+            `Marked purchased & restocked "${synced.productName}" (+${synced.addedQty} ${synced.unit} → ${synced.remainingStock} in stock).`
+          );
+        } else if (res.alreadySynced) {
+          showTransientSuccess(
+            `"${item.itemName}" marked purchased (inventory already synced — no duplicate added).`
+          );
+        }
       }
     } catch (err: unknown) {
       setItems((prev) =>
@@ -289,6 +322,23 @@ export default function NeedListClientView({
     } finally {
       setTogglingId(null);
     }
+  };
+
+  const handleTogglePurchased = async (item: NeedItemDTO) => {
+    const nextValue = !item.isPurchased;
+
+    // When ticking an UNLINKED, NOT-YET-SYNCED item while sync toggle is ON,
+    // open compact "Add to Products" modal (user can add OR click "Only Mark Purchased").
+    if (nextValue && syncOnPurchased && !item.productId && !item.stockSyncedAt) {
+      setProductModalItem(item);
+      return;
+    }
+
+    await executeTogglePurchased(
+      item,
+      nextValue,
+      nextValue && syncOnPurchased && Boolean(item.productId) && !item.stockSyncedAt
+    );
   };
 
   const handleTogglePriority = async (item: NeedItemDTO) => {
@@ -794,8 +844,21 @@ export default function NeedListClientView({
             })}
           </div>
 
-          {/* Clear Purchased Action */}
-          <div className="flex items-center gap-2">
+          {/* Stock Sync Toggle + Clear Purchased Action */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-50/70 border border-cyan-200 text-[11px] font-bold text-slate-700 cursor-pointer select-none"
+              title="Linked items auto-restock inside a transaction; unlinked items open a quick Add-to-Products prompt"
+            >
+              <input
+                type="checkbox"
+                checked={syncOnPurchased}
+                onChange={(e) => setSyncOnPurchased(e.target.checked)}
+                className="rounded border-slate-300 text-[#00aeef] focus:ring-[#00aeef]"
+              />
+              <span>Add / restock in Products when marked Purchased</span>
+            </label>
+
             {confirmingClear ? (
               <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-xl">
                 <span className="text-[11px] font-bold text-rose-800">
@@ -910,9 +973,35 @@ export default function NeedListClientView({
                           </span>
                         )}
 
+                        {item.source === 'LOW_STOCK' && !item.isPurchased && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              isUrgent
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                            title="Auto-added because product stock is at or below minimum threshold"
+                          >
+                            <Package className="w-2.5 h-2.5" />
+                            {isUrgent ? 'Auto · Out of Stock' : 'Auto · Low Stock'}
+                          </span>
+                        )}
+
                         {item.isPurchased && (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
-                            Purchased
+                            {item.source === 'LOW_STOCK' ? 'Restocked' : 'Purchased'}
+                          </span>
+                        )}
+
+                        {item.stockSyncedAt && (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-50 text-[#0284c7] border border-cyan-200 text-[10px] font-bold"
+                            title={`Stock synced to Products on ${new Date(
+                              item.stockSyncedAt
+                            ).toLocaleString('en-IN')}`}
+                          >
+                            <Package className="w-2.5 h-2.5" />
+                            Synced to Products
                           </span>
                         )}
                       </div>
@@ -1041,6 +1130,28 @@ export default function NeedListClientView({
           </div>
         )}
       </div>
+      <AddNeedItemToProductModal
+        isOpen={Boolean(productModalItem)}
+        item={productModalItem}
+        categories={categories}
+        vendors={vendors}
+        userRole={role}
+        onClose={() => setProductModalItem(null)}
+        onSkipAndMarkPurchased={async (targetItem) => {
+          await executeTogglePurchased(targetItem, true, false);
+        }}
+        onCreated={({ item: updatedItem, stockSynced, suggestion }) => {
+          setItems((prev) =>
+            sortNeedItems(prev.map((entry) => (entry.id === updatedItem.id ? updatedItem : entry)))
+          );
+          setSuggestions((prev) =>
+            [...prev, suggestion].sort((a, b) => a.name.localeCompare(b.name))
+          );
+          showTransientSuccess(
+            `Added "${stockSynced.productName}" (${stockSynced.sku}) to Products with ${stockSynced.addedQty} ${stockSynced.unit} in stock.`
+          );
+        }}
+      />
     </div>
   );
 }

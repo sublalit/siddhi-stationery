@@ -1,4 +1,5 @@
 export type NeedPriorityType = 'NORMAL' | 'URGENT';
+export type NeedSourceType = 'MANUAL' | 'LOW_STOCK';
 
 export interface NeedItemDTO {
   id: string;
@@ -7,7 +8,10 @@ export interface NeedItemDTO {
   categoryNote: string | null;
   priority: NeedPriorityType;
   isPurchased: boolean;
+  source?: NeedSourceType;
   productId: string | null;
+  purchasedAddedToProductId?: string | null;
+  stockSyncedAt?: string | null;
   createdAt: string | Date;
   updatedAt: string | Date;
 }

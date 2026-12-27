@@ -3,6 +3,7 @@
 import prisma from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
 import { getScopeWhere } from '@/lib/dataScope';
+import { syncLowStockNeedItems } from '@/lib/lowStockNeedSync';
 
 function formatProduct(p: any) {
   if (!p) return null;
@@ -39,7 +40,11 @@ export async function getProducts(
   vendorId?: string
 ) {
   try {
-    const where: any = { ...(await getScopeWhere()) };
+    const scope = await getScopeWhere();
+    const where: any = { ...scope };
+
+    // Keep low-stock / out-of-stock products synced with Need List on load (deduplicated)
+    await syncLowStockNeedItems(scope);
 
     if (search && search.trim() !== '') {
       const q = search.trim();
@@ -149,7 +154,10 @@ export async function createProduct(data: any, userRole?: string) {
         .catch(() => {});
     }
 
+    await syncLowStockNeedItems(scope, [newProduct.id]);
+
     revalidatePath('/products');
+    revalidatePath('/need-list');
     revalidatePath('/');
     return formatProduct(newProduct);
   } catch (error: any) {
@@ -190,7 +198,10 @@ export async function updateProduct(id: string, data: any, userRole?: string) {
       },
     });
 
+    await syncLowStockNeedItems(scope, [updated.id]);
+
     revalidatePath('/products');
+    revalidatePath('/need-list');
     revalidatePath('/');
     return formatProduct(updated);
   } catch (error: any) {
@@ -276,7 +287,10 @@ export async function recordPurchase(
       },
     });
 
+    await syncLowStockNeedItems(scope, [updatedProduct.id]);
+
     revalidatePath('/products');
+    revalidatePath('/need-list');
     revalidatePath('/');
     return formatProduct(updatedProduct);
   } catch (error: any) {

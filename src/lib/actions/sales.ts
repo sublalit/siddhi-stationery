@@ -3,6 +3,7 @@
 import prisma from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
 import { getScopeWhere } from '@/lib/dataScope';
+import { syncLowStockNeedItems } from '@/lib/lowStockNeedSync';
 
 export type PaymentModeType = 'CASH' | 'UPI';
 export type SalePaymentStatusType = 'PAID' | 'PARTIAL' | 'CREDIT' | 'SETTLED';
@@ -347,9 +348,15 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
       return { transaction: createdTx, stockUpdates: updates };
     });
 
+    await syncLowStockNeedItems(
+      scope,
+      stockUpdates.map((u) => u.productId)
+    );
+
     revalidatePath('/quick-sale');
     revalidatePath('/daily-sales');
     revalidatePath('/products');
+    revalidatePath('/need-list');
     revalidatePath('/');
 
     return {
@@ -478,9 +485,17 @@ export async function voidSale(id: string, userRole?: string) {
       return { voidedTx: updatedTx, restoredItems: restored };
     });
 
+    if (restoredItems.length > 0) {
+      await syncLowStockNeedItems(
+        scope,
+        restoredItems.map((r) => r.productId)
+      );
+    }
+
     revalidatePath('/quick-sale');
     revalidatePath('/daily-sales');
     revalidatePath('/products');
+    revalidatePath('/need-list');
     revalidatePath('/');
 
     return {
