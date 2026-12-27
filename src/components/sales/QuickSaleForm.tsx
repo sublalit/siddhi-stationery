@@ -50,9 +50,15 @@ import {
   normalizeIndianMobile,
   type UdharTransactionLike,
 } from '@/lib/udharHelpers';
+import {
+  readQuickSaleProductsCache,
+  setQuickSaleProductsCache,
+  refreshQuickSaleProductsCache,
+  applyQuickSaleStockUpdates,
+} from '@/lib/quickSaleProductCache';
 
 interface QuickSaleFormProps {
-  onTransactionSaved?: () => void;
+  onTransactionSaved?: (savedTransaction?: any) => void;
   showRecentFeed?: boolean;
   initialProduct?: QuickSaleProductOption | null;
   initialProducts?: QuickSaleProductOption[];
@@ -143,16 +149,19 @@ export default function QuickSaleForm({
     initialProduct ? String(Number(initialProduct.sellingPrice || 0)) : ''
   );
   const [note, setNote] = useState<string>('');
-  const [productOptions, setProductOptions] = useState<QuickSaleProductOption[]>(
-    initialProducts ?? (initialProduct ? [initialProduct] : [])
-  );
+  const [productOptions, setProductOptions] = useState<QuickSaleProductOption[]>(() => {
+    if (initialProducts && initialProducts.length > 0) return initialProducts;
+    const cached = readQuickSaleProductsCache();
+    if (cached.products && cached.products.length > 0) return cached.products;
+    return initialProduct ? [initialProduct] : [];
+  });
   const [loadingProducts, setLoadingProducts] = useState(false);
-  const [selectedProduct, setSelectedProduct] = useState<QuickSaleProductOption | null>(
-    initialProduct
-  );
+  const [cartItems, setCartItems] = useState<
+    Array<{ product: QuickSaleProductOption; quantity: number }>
+  >(() => (initialProduct ? [{ product: initialProduct, quantity: 1 }] : []));
   const [productQuery, setProductQuery] = useState('');
+  const [debouncedProductQuery, setDebouncedProductQuery] = useState('');
   const [showProductDropdown, setShowProductDropdown] = useState(false);
-  const [quantity, setQuantity] = useState<number>(1);
   const [isPartialPayment, setIsPartialPayment] = useState<boolean>(false);
   const [receivedNow, setReceivedNow] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
@@ -167,7 +176,7 @@ export default function QuickSaleForm({
     pendingAmount: number;
     mode: PaymentModeType;
     customerName?: string;
-    stockInfo?: {
+    stockUpdates?: Array<{
       productId: string;
       productName: string;
       sku: string;
@@ -176,7 +185,7 @@ export default function QuickSaleForm({
       minStock: number;
       unit: string;
       isLowStock: boolean;
-    } | null;
+    }>;
   } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
@@ -201,14 +210,24 @@ export default function QuickSaleForm({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const productDropdownRef = useRef<HTMLDivElement>(null);
 
-  const loadProducts = async () => {
+  const loadProducts = async (forceBackground = false) => {
+    const cached = readQuickSaleProductsCache();
+    if (cached.products && cached.products.length > 0 && !forceBackground && !cached.isStale) {
+      setProductOptions(cached.products);
+      return;
+    }
     try {
-      setLoadingProducts(true);
-      const res = await getQuickSaleProducts();
-      if (res.success) {
-        setProductOptions(res.products);
-        setSelectedProduct((prev) =>
-          prev ? res.products.find((p) => p.id === prev.id) || prev : null
+      if (!cached.products || cached.products.length === 0) {
+        setLoadingProducts(true);
+      }
+      const fresh = await refreshQuickSaleProductsCache(getQuickSaleProducts);
+      if (fresh) {
+        setProductOptions(fresh);
+        setCartItems((prev) =>
+          prev.map((item) => {
+            const latest = fresh.find((p) => p.id === item.product.id);
+            return latest ? { ...item, product: latest } : item;
+          })
         );
       }
     } catch (err) {
@@ -264,8 +283,26 @@ export default function QuickSaleForm({
         return;
       }
 
-      if ('restoredStock' in res && res.restoredStock) {
+      if ('restoredItems' in res && Array.isArray(res.restoredItems) && res.restoredItems.length > 0) {
+        const updatedList = applyQuickSaleStockUpdates(
+          res.restoredItems.map((r) => ({
+            productId: r.productId,
+            remainingStock: r.remainingStock,
+          }))
+        );
+        if (updatedList) {
+          setProductOptions(updatedList);
+        } else {
+          const byId = new Map(res.restoredItems.map((r) => [r.productId, r.remainingStock]));
+          setProductOptions((prev) =>
+            prev.map((p) => (byId.has(p.id) ? { ...p, currentStock: byId.get(p.id)! } : p))
+          );
+        }
+      } else if ('restoredStock' in res && res.restoredStock) {
         const restored = res.restoredStock;
+        applyQuickSaleStockUpdates([
+          { productId: restored.productId, remainingStock: restored.remainingStock },
+        ]);
         setProductOptions((prev) =>
           prev.map((p) =>
             p.id === restored.productId
@@ -343,13 +380,23 @@ export default function QuickSaleForm({
   useEffect(() => {
     if (showRecentFeed) loadRecent('ALL', '');
     loadPresets();
-    if (!initialProducts || initialProducts.length === 0) {
+    if (initialProducts && initialProducts.length > 0) {
+      setQuickSaleProductsCache(initialProducts);
+    } else {
       loadProducts();
     }
     // Auto-focus amount on mount
     amountInputRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Debounce product search query (~150ms) so filtering stays instant without keystroke jitter
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedProductQuery(productQuery.trim().toLowerCase());
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [productQuery]);
 
   useEffect(() => {
     if (!showRecentFeed) return;
@@ -384,41 +431,83 @@ export default function QuickSaleForm({
   }, []);
 
   const filteredProductOptions = productOptions.filter((p) => {
-    const q = productQuery.trim().toLowerCase();
-    if (!q) return true;
+    if (!debouncedProductQuery) return true;
     return (
-      p.name.toLowerCase().includes(q) ||
-      p.sku.toLowerCase().includes(q) ||
-      (p.barcode ? p.barcode.toLowerCase().includes(q) : false)
+      p.name.toLowerCase().includes(debouncedProductQuery) ||
+      p.sku.toLowerCase().includes(debouncedProductQuery) ||
+      (p.barcode ? p.barcode.toLowerCase().includes(debouncedProductQuery) : false)
     );
   });
 
-  const handleSelectProduct = (product: QuickSaleProductOption) => {
-    setSelectedProduct(product);
-    setQuantity(1);
-    setAmount(String(Number((Number(product.sellingPrice) || 0).toFixed(2))));
-    setProductQuery('');
-    setShowProductDropdown(false);
-    setErrorMessage(null);
-    amountInputRef.current?.focus();
+  const cartAutoTotal = Number(
+    cartItems
+      .reduce((sum, item) => sum + (Number(item.product.sellingPrice) || 0) * item.quantity, 0)
+      .toFixed(2)
+  );
+
+  const syncAmountFromCart = (
+    nextCart: Array<{ product: QuickSaleProductOption; quantity: number }>
+  ) => {
+    if (nextCart.length === 0) {
+      setAmount('');
+      return;
+    }
+    const nextTotal = nextCart.reduce(
+      (sum, item) => sum + (Number(item.product.sellingPrice) || 0) * item.quantity,
+      0
+    );
+    setAmount(String(Number(nextTotal.toFixed(2))));
   };
 
-  const handleClearProduct = () => {
-    setSelectedProduct(null);
-    setQuantity(1);
+  const handleAddProductToCart = (product: QuickSaleProductOption) => {
+    setCartItems((prev) => {
+      const existing = prev.find((i) => i.product.id === product.id);
+      const next = existing
+        ? prev.map((i) => {
+            if (i.product.id !== product.id) return i;
+            const maxAllowed = i.product.currentStock > 0 ? i.product.currentStock : i.quantity;
+            return { ...i, quantity: Math.min(maxAllowed, i.quantity + 1) };
+          })
+        : [...prev, { product, quantity: 1 }];
+      syncAmountFromCart(next);
+      return next;
+    });
     setProductQuery('');
+    setDebouncedProductQuery('');
+    setShowProductDropdown(false);
+    setErrorMessage(null);
+  };
+
+  const handleCartQuantityChange = (productId: string, nextQtyRaw: number) => {
+    const safeQty = Math.max(1, Math.floor(nextQtyRaw || 1));
+    setCartItems((prev) => {
+      const next = prev.map((i) =>
+        i.product.id === productId ? { ...i, quantity: safeQty } : i
+      );
+      syncAmountFromCart(next);
+      return next;
+    });
+  };
+
+  const handleRemoveCartItem = (productId: string) => {
+    setCartItems((prev) => {
+      const next = prev.filter((i) => i.product.id !== productId);
+      syncAmountFromCart(next);
+      return next;
+    });
+  };
+
+  const handleClearCart = () => {
+    setCartItems([]);
+    setProductQuery('');
+    setDebouncedProductQuery('');
     setAmount('');
     amountInputRef.current?.focus();
   };
 
-  const handleQuantityChange = (nextQtyRaw: number) => {
-    const safeQty = Math.max(1, Math.floor(nextQtyRaw || 1));
-    setQuantity(safeQty);
-    if (selectedProduct) {
-      const unitPrice = Number(selectedProduct.sellingPrice) || 0;
-      setAmount(String(Number((unitPrice * safeQty).toFixed(2))));
-    }
-  };
+  const insufficientCartItem = cartItems.find(
+    (item) => item.product.currentStock < item.quantity
+  );
 
   // Append preset to note input with comma-separation
   const handleAppendPreset = (presetText: string) => {
@@ -585,9 +674,9 @@ export default function QuickSaleForm({
       return;
     }
 
-    if (selectedProduct && selectedProduct.currentStock < quantity) {
+    if (insufficientCartItem) {
       setErrorMessage(
-        `Insufficient stock for ${selectedProduct.name} (${selectedProduct.currentStock} ${selectedProduct.unit} left, ${quantity} selected).`
+        `Insufficient stock for ${insufficientCartItem.product.name} (${insufficientCartItem.product.currentStock} ${insufficientCartItem.product.unit} left, ${insufficientCartItem.quantity} in cart).`
       );
       return;
     }
@@ -602,8 +691,10 @@ export default function QuickSaleForm({
         receivedAmount: isPartialPayment ? finalReceived : undefined,
         customerName: trimmedCustomer || undefined,
         customerPhone: cleanedPhone || undefined,
-        productId: selectedProduct?.id ?? null,
-        quantity: selectedProduct ? quantity : undefined,
+        items:
+          cartItems.length > 0
+            ? cartItems.map((i) => ({ productId: i.product.id, quantity: i.quantity }))
+            : undefined,
         performedBy: role,
       });
 
@@ -612,19 +703,32 @@ export default function QuickSaleForm({
         return;
       }
 
-      const returnedStockInfo =
-        'stockInfo' in res && res.stockInfo ? res.stockInfo : null;
+      const returnedUpdates =
+        'stockUpdates' in res && Array.isArray(res.stockUpdates)
+          ? res.stockUpdates
+          : 'stockInfo' in res && res.stockInfo
+            ? [res.stockInfo]
+            : [];
 
-      // Update local product stock count immediately so subsequent sales reflect real stock
-      if (returnedStockInfo) {
-        setProductOptions((prev) =>
-          prev.map((p) =>
-            p.id === returnedStockInfo.productId
-              ? { ...p, currentStock: returnedStockInfo.remainingStock }
-              : p
-          )
+      // Optimistically update local & in-memory SWR cache stock counts (zero full product re-fetch!)
+      if (returnedUpdates.length > 0) {
+        const nextCached = applyQuickSaleStockUpdates(
+          returnedUpdates.map((u) => ({
+            productId: u.productId,
+            remainingStock: u.remainingStock,
+          }))
         );
+        if (nextCached) {
+          setProductOptions(nextCached);
+        } else {
+          const byId = new Map(returnedUpdates.map((u) => [u.productId, u.remainingStock]));
+          setProductOptions((prev) =>
+            prev.map((p) => (byId.has(p.id) ? { ...p, currentStock: byId.get(p.id)! } : p))
+          );
+        }
       }
+
+      const hasAnyLowStock = returnedUpdates.some((u) => u.isLowStock);
 
       // Success feedback
       setLastSuccess({
@@ -633,26 +737,26 @@ export default function QuickSaleForm({
         pendingAmount: pendingBalance,
         mode,
         customerName: trimmedCustomer || undefined,
-        stockInfo: returnedStockInfo,
+        stockUpdates: returnedUpdates,
       });
       setAmount('');
       setNote('');
-      setSelectedProduct(null);
-      setQuantity(1);
+      setCartItems([]);
       setProductQuery('');
+      setDebouncedProductQuery('');
       setIsPartialPayment(false);
       setReceivedNow('');
       setCustomerName('');
       setCustomerPhone('');
 
-      // Auto-dismiss success alert after 5 seconds (longer when stock warning is shown)
+      // Auto-dismiss success alert after 5 seconds (longer when low-stock warning is shown)
       setTimeout(() => {
         setLastSuccess(null);
-      }, returnedStockInfo?.isLowStock ? 6000 : 4000);
+      }, hasAnyLowStock ? 6000 : 4000);
 
-      // Refresh recent list & notify parent
+      // Refresh recent list & notify parent immediately with the saved transaction
       if (showRecentFeed) loadRecent();
-      onTransactionSaved?.();
+      onTransactionSaved?.(res.transaction);
 
       // Refocus back to input for rapid next sale
       amountInputRef.current?.focus();
@@ -758,24 +862,27 @@ export default function QuickSaleForm({
                     </p>
                   </>
                 )}
-                {lastSuccess.stockInfo && (
-                  <p
-                    className={`mt-1.5 text-xs font-bold inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
-                      lastSuccess.stockInfo.isLowStock
-                        ? 'bg-amber-100 border-amber-300 text-amber-900'
-                        : 'bg-white/80 border-emerald-200 text-emerald-800'
-                    }`}
-                  >
-                    {lastSuccess.stockInfo.isLowStock && (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                    )}
-                    <span>
-                      Stock deducted: −{lastSuccess.stockInfo.quantitySold}{' '}
-                      {lastSuccess.stockInfo.unit} of {lastSuccess.stockInfo.productName} (
-                      {lastSuccess.stockInfo.remainingStock} left
-                      {lastSuccess.stockInfo.isLowStock ? ' — Low Stock Warning' : ''})
-                    </span>
-                  </p>
+                {lastSuccess.stockUpdates && lastSuccess.stockUpdates.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {lastSuccess.stockUpdates.map((info) => (
+                      <span
+                        key={info.productId}
+                        className={`text-xs font-bold inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border ${
+                          info.isLowStock
+                            ? 'bg-amber-100 border-amber-300 text-amber-900'
+                            : 'bg-white/80 border-emerald-200 text-emerald-800'
+                        }`}
+                      >
+                        {info.isLowStock && (
+                          <AlertTriangle className="w-3 h-3 text-amber-700 shrink-0" />
+                        )}
+                        <span>
+                          {info.productName}: −{info.quantitySold} ({info.remainingStock} left
+                          {info.isLowStock ? ' · Low' : ''})
+                        </span>
+                      </span>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>
@@ -789,165 +896,230 @@ export default function QuickSaleForm({
             </div>
           )}
 
-          {/* Optional Product Link (Auto-Deducts Stock) */}
+          {/* Optional Multi-Product Cart (Auto-Deducts Stock Atomically) */}
           <div className="space-y-2" ref={productDropdownRef}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                 <Package className="w-3.5 h-3.5 text-[#00aeef]" />
-                <span>Select Product (Optional — auto-deducts stock)</span>
+                <span>Product (Optional — auto-deduct stock)</span>
               </label>
-              {loadingProducts && (
-                <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                  <Loader2 className="w-3 h-3 animate-spin" /> Loading products...
-                </span>
+              <div className="flex items-center gap-2">
+                {loadingProducts && (
+                  <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                    <Loader2 className="w-3 h-3 animate-spin" /> Loading products...
+                  </span>
+                )}
+                {cartItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearCart}
+                    className="text-[11px] font-semibold text-slate-400 hover:text-red-600 cursor-pointer"
+                  >
+                    Clear cart
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Search Input ALWAYS visible so user can add multiple products */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={productQuery}
+                onFocus={() => setShowProductDropdown(true)}
+                onChange={(e) => {
+                  setProductQuery(e.target.value);
+                  setShowProductDropdown(true);
+                }}
+                placeholder={
+                  cartItems.length > 0
+                    ? '+ Add another product (search name, SKU, or barcode)...'
+                    : 'Search product by name, SKU (e.g. PPR-181), or barcode...'
+                }
+                className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#00aeef] text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none transition-all"
+                autoComplete="off"
+              />
+              {showProductDropdown && (
+                <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white rounded-xl shadow-xl border border-slate-200 py-1 max-h-56 overflow-y-auto">
+                  {filteredProductOptions.length === 0 ? (
+                    <div className="px-3 py-3 text-xs text-slate-400 text-center">
+                      No matching products found. You can still record an amount-only sale below.
+                    </div>
+                  ) : (
+                    filteredProductOptions.slice(0, 30).map((prod) => {
+                      const inCartQty =
+                        cartItems.find((i) => i.product.id === prod.id)?.quantity ?? 0;
+                      const outOfStock = prod.currentStock <= 0;
+                      const lowStock = !outOfStock && prod.currentStock <= prod.minStock;
+                      return (
+                        <button
+                          key={prod.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleAddProductToCart(prod);
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-cyan-50 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer border-b last:border-b-0 border-slate-50"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-800 truncate flex items-center gap-1.5">
+                              <span>{prod.name}</span>
+                              {inCartQty > 0 && (
+                                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-cyan-100 text-[#0284c7] shrink-0">
+                                  {inCartQty} in cart
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400">
+                              SKU: {prod.sku}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-extrabold text-[#00aeef] font-mono">
+                              ₹{Number(prod.sellingPrice).toFixed(2)}
+                            </div>
+                            <div
+                              className={`text-[10px] font-bold ${
+                                outOfStock
+                                  ? 'text-red-600'
+                                  : lowStock
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                              }`}
+                            >
+                              {outOfStock
+                                ? 'Out of stock'
+                                : `${prod.currentStock} ${prod.unit}`}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               )}
             </div>
 
-            {selectedProduct ? (
-              <div className="p-3 rounded-2xl bg-cyan-50/70 border border-cyan-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                      {selectedProduct.name}
-                    </span>
-                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-white border border-cyan-200 text-slate-600 shrink-0">
-                      {selectedProduct.sku}
-                    </span>
-                    {selectedProduct.currentStock === 0 ? (
-                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 shrink-0">
-                        Out of Stock
-                      </span>
-                    ) : selectedProduct.currentStock <= selectedProduct.minStock ? (
-                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
-                        Low Stock ({selectedProduct.currentStock} left)
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 shrink-0">
-                        {selectedProduct.currentStock} {selectedProduct.unit} left
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-600 mt-0.5">
-                    Unit price: <strong className="font-mono">₹{Number(selectedProduct.sellingPrice).toFixed(2)}</strong> • Sale amount auto-fills below (still editable for discounts)
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {/* Quantity Stepper */}
-                  <div className="inline-flex items-center bg-white border border-cyan-200 rounded-xl shadow-2xs overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => handleQuantityChange(quantity - 1)}
-                      disabled={quantity <= 1 || submittingMode !== null}
-                      className="p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                      aria-label="Decrease quantity"
+            {/* Selected Cart Items List */}
+            {cartItems.length > 0 && (
+              <div className="rounded-2xl bg-cyan-50/60 border border-cyan-200 divide-y divide-cyan-200/70 overflow-hidden">
+                {cartItems.map(({ product, quantity: itemQty }) => {
+                  const unitPrice = Number(product.sellingPrice) || 0;
+                  const lineTotal = unitPrice * itemQty;
+                  const isOut = product.currentStock <= 0;
+                  const isLow = !isOut && product.currentStock <= product.minStock;
+                  const exceedsStock = product.currentStock < itemQty;
+                  return (
+                    <div
+                      key={product.id}
+                      className="p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                     >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <input
-                      type="number"
-                      min={1}
-                      value={quantity}
-                      onChange={(e) => handleQuantityChange(parseInt(e.target.value, 10))}
-                      className="w-11 text-center text-xs font-black text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                      aria-label="Quantity"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleQuantityChange(quantity + 1)}
-                      disabled={
-                        submittingMode !== null ||
-                        (selectedProduct.currentStock > 0 && quantity >= selectedProduct.currentStock)
-                      }
-                      className="p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
-                      aria-label="Increase quantity"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleClearProduct}
-                    className="p-2 rounded-xl bg-white border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors cursor-pointer"
-                    title="Unlink product (amount-only Quick Sale)"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={productQuery}
-                  onFocus={() => setShowProductDropdown(true)}
-                  onChange={(e) => {
-                    setProductQuery(e.target.value);
-                    setShowProductDropdown(true);
-                  }}
-                  placeholder="Search product by name, SKU (e.g. PPR-181), or barcode..."
-                  className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#00aeef] text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none transition-all"
-                  autoComplete="off"
-                />
-                {showProductDropdown && (
-                  <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white rounded-xl shadow-xl border border-slate-200 py-1 max-h-56 overflow-y-auto">
-                    {filteredProductOptions.length === 0 ? (
-                      <div className="px-3 py-3 text-xs text-slate-400 text-center">
-                        No matching products found. You can still record an amount-only sale below.
-                      </div>
-                    ) : (
-                      filteredProductOptions.slice(0, 30).map((prod) => {
-                        const outOfStock = prod.currentStock <= 0;
-                        const lowStock = !outOfStock && prod.currentStock <= prod.minStock;
-                        return (
-                          <button
-                            key={prod.id}
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              handleSelectProduct(prod);
-                            }}
-                            className="w-full px-3 py-2 text-left hover:bg-cyan-50 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer border-b last:border-b-0 border-slate-50"
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-extrabold text-slate-900 truncate">
+                            {product.name}
+                          </span>
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-white border border-cyan-200 text-slate-600 shrink-0">
+                            {product.sku}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                              isOut || exceedsStock
+                                ? 'bg-red-100 text-red-700 border border-red-200'
+                                : isLow
+                                  ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                                  : 'bg-emerald-100 text-emerald-800'
+                            }`}
                           >
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-800 truncate">{prod.name}</div>
-                              <div className="text-[10px] font-mono text-slate-400">
-                                SKU: {prod.sku}
-                              </div>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <div className="font-extrabold text-[#00aeef] font-mono">
-                                ₹{Number(prod.sellingPrice).toFixed(2)}
-                              </div>
-                              <div
-                                className={`text-[10px] font-bold ${
-                                  outOfStock
-                                    ? 'text-red-600'
-                                    : lowStock
-                                      ? 'text-amber-700'
-                                      : 'text-emerald-700'
-                                }`}
-                              >
-                                {outOfStock
-                                  ? 'Out of stock'
-                                  : `${prod.currentStock} ${prod.unit}`}
-                              </div>
-                            </div>
+                            {isOut
+                              ? 'Out of stock'
+                              : isLow
+                                ? `Low (${product.currentStock} left)`
+                                : `${product.currentStock} ${product.unit} left`}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 mt-0.5 font-mono">
+                          ₹{unitPrice.toFixed(2)} each · Line: <strong>₹{lineTotal.toFixed(2)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 shrink-0">
+                        <div className="inline-flex items-center bg-white border border-cyan-200 rounded-xl shadow-2xs overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => handleCartQuantityChange(product.id, itemQty - 1)}
+                            disabled={itemQty <= 1 || submittingMode !== null}
+                            className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                            aria-label={`Decrease ${product.name} quantity`}
+                          >
+                            <Minus className="w-3.5 h-3.5" />
                           </button>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
+                          <input
+                            type="number"
+                            min={1}
+                            value={itemQty}
+                            onChange={(e) =>
+                              handleCartQuantityChange(product.id, parseInt(e.target.value, 10))
+                            }
+                            className="w-10 text-center text-xs font-black text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            aria-label={`${product.name} quantity`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleCartQuantityChange(product.id, itemQty + 1)}
+                            disabled={
+                              submittingMode !== null ||
+                              (product.currentStock > 0 && itemQty >= product.currentStock)
+                            }
+                            className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                            aria-label={`Increase ${product.name} quantity`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCartItem(product.id)}
+                          className="p-1.5 rounded-xl bg-white border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors cursor-pointer"
+                          title={`Remove ${product.name}`}
+                          aria-label={`Remove ${product.name}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                <div className="px-3 py-2 bg-cyan-100/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-slate-700">
+                    {cartItems.length} product{cartItems.length === 1 ? '' : 's'} ·{' '}
+                    {cartItems.reduce((s, i) => s + i.quantity, 0)} total unit(s) · Auto-total:{' '}
+                    <strong className="font-mono text-slate-900">
+                      ₹{cartAutoTotal.toFixed(2)}
+                    </strong>
+                  </span>
+                  {Math.abs((parseFloat(amount) || 0) - cartAutoTotal) > 0.009 && (
+                    <button
+                      type="button"
+                      onClick={() => setAmount(String(cartAutoTotal))}
+                      className="font-bold text-[#0284c7] hover:underline cursor-pointer"
+                    >
+                      Reset amount to ₹{cartAutoTotal.toFixed(2)}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
-            {selectedProduct && selectedProduct.currentStock < quantity && (
+            {insufficientCartItem && (
               <p className="text-[11px] font-bold text-red-600 flex items-center gap-1">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                Only {selectedProduct.currentStock} {selectedProduct.unit} available in stock. Reduce quantity or restock first.
+                Only {insufficientCartItem.product.currentStock}{' '}
+                {insufficientCartItem.product.unit} available for {insufficientCartItem.product.name}.
+                Reduce quantity or remove item.
               </p>
             )}
           </div>

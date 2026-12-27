@@ -225,9 +225,11 @@ export default function DailySalesPage() {
   >({});
 
   const [loading, setLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [closingActionLoading, setClosingActionLoading] = useState(false);
   const [closingSuccessMsg, setClosingSuccessMsg] = useState<string | null>(null);
   const [closingErrorMsg, setClosingErrorMsg] = useState<string | null>(null);
+  const historyCacheRef = useRef<Map<string, any[]>>(new Map());
 
   // Opening Balance State
   const [openingBalanceInput, setOpeningBalanceInput] = useState<string>('0');
@@ -244,18 +246,75 @@ export default function DailySalesPage() {
   const [editingExpense, setEditingExpense] = useState<any | null>(null);
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
 
-  const fetchData = useCallback(async () => {
-    if (authLoading) return;
-    if (isStaff) {
-      setLoading(false);
-      return;
-    }
+  const fetchData = useCallback(
+    async (mode: 'initial' | 'refresh' | 'silent' = 'silent') => {
+      if (authLoading) return;
+      if (isStaff) {
+        setLoading(false);
+        setIsRefreshing(false);
+        return;
+      }
 
+      try {
+        if (mode === 'initial') {
+          setLoading(true);
+        } else if (mode === 'refresh') {
+          setIsRefreshing(true);
+        }
+        setClosingErrorMsg(null);
+
+        // Parallelize all independent server calls into a single round-trip wave
+        const [statsRes, historyRes, pendingRes, udharRes] = await Promise.all([
+          getTodaySalesStats(role),
+          getDailyLedgerHistory(role, historyMonth, historyYear),
+          checkPendingDayClosings(role),
+          getUdharLedgerRecords(udharFilter, udharSearch, role),
+        ]);
+
+        if (statsRes.success) {
+          setStats(statsRes as any);
+          setOpeningBalanceInput(String((statsRes as any).openingBalance ?? 0));
+        }
+
+        const monthKey = `${historyYear}-${historyMonth}`;
+        setHistory(historyRes);
+        historyCacheRef.current.set(monthKey, historyRes);
+        lastFetchedMonthRef.current = monthKey;
+
+        if (pendingRes.success) {
+          setPendingDays(pendingRes.pendingDays || []);
+        }
+
+        if (udharRes.success) {
+          setUdharRecords(udharRes.records);
+          setUdharTotalPending(udharRes.totalPendingAmount);
+          setUdharPendingCount(udharRes.totalPendingCount);
+        }
+
+        hasLoadedInitialRef.current = true;
+      } catch (err: any) {
+        setClosingErrorMsg(err?.message || 'Failed to load sales data');
+      } finally {
+        if (mode === 'initial') {
+          setLoading(false);
+        } else if (mode === 'refresh') {
+          setIsRefreshing(false);
+        }
+      }
+      // Intentionally omit udharFilter/udharSearch & historyMonth/historyYear here so
+      // filter/month changes only re-fetch their own slice without reloading the entire page.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    },
+    [authLoading, role, isStaff]
+  );
+
+  // Manual Refresh handler: dedicated isRefreshing state always cleared in finally
+  const handleManualRefresh = useCallback(async () => {
+    if (isRefreshing || authLoading || isStaff) return;
     try {
-      setLoading(true);
+      setIsRefreshing(true);
       setClosingErrorMsg(null);
 
-      // Parallelize all independent initial server calls into a single round-trip wave
       const [statsRes, historyRes, pendingRes, udharRes] = await Promise.all([
         getTodaySalesStats(role),
         getDailyLedgerHistory(role, historyMonth, historyYear),
@@ -268,8 +327,10 @@ export default function DailySalesPage() {
         setOpeningBalanceInput(String((statsRes as any).openingBalance ?? 0));
       }
 
+      const monthKey = `${historyYear}-${historyMonth}`;
       setHistory(historyRes);
-      lastFetchedMonthRef.current = `${historyYear}-${historyMonth}`;
+      historyCacheRef.current.set(monthKey, historyRes);
+      lastFetchedMonthRef.current = monthKey;
 
       if (pendingRes.success) {
         setPendingDays(pendingRes.pendingDays || []);
@@ -280,26 +341,43 @@ export default function DailySalesPage() {
         setUdharTotalPending(udharRes.totalPendingAmount);
         setUdharPendingCount(udharRes.totalPendingCount);
       }
-
-      hasLoadedInitialRef.current = true;
     } catch (err: any) {
-      setClosingErrorMsg(err?.message || 'Failed to load sales data');
+      setClosingErrorMsg(err?.message || 'Failed to refresh sales data');
     } finally {
-      setLoading(false);
+      setIsRefreshing(false);
     }
-    // Intentionally omit udharFilter/udharSearch & historyMonth/historyYear here so
-    // filter/month changes only re-fetch their own slice without reloading the entire page.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, role, isStaff]);
+  }, [isRefreshing, authLoading, isStaff, role, historyMonth, historyYear, udharFilter, udharSearch]);
+
+  // Silent today-only sync (never disables Refresh or re-fetches closing history)
+  const syncTodayStatsSilently = useCallback(async () => {
+    if (authLoading || isStaff) return;
+    try {
+      const statsRes = await getTodaySalesStats(role);
+      if (statsRes.success) {
+        setStats(statsRes as any);
+        setOpeningBalanceInput(String((statsRes as any).openingBalance ?? 0));
+      }
+    } catch (err) {
+      console.error('Background EOD stats sync failed:', err);
+    }
+  }, [authLoading, isStaff, role]);
 
   const fetchHistoryOnly = useCallback(
     async (month: number, year: number) => {
       if (authLoading || isStaff) return;
+      const monthKey = `${year}-${month}`;
+      const cached = historyCacheRef.current.get(monthKey);
+      if (cached) {
+        setHistory(cached);
+        lastFetchedMonthRef.current = monthKey;
+        return;
+      }
       try {
         setHistoryLoading(true);
         const historyRes = await getDailyLedgerHistory(role, month, year);
         setHistory(historyRes);
-        lastFetchedMonthRef.current = `${year}-${month}`;
+        historyCacheRef.current.set(monthKey, historyRes);
+        lastFetchedMonthRef.current = monthKey;
       } catch (err: any) {
         setClosingErrorMsg(err?.message || 'Failed to load closing history');
       } finally {
@@ -326,10 +404,89 @@ export default function DailySalesPage() {
     }
   }, [authLoading, isStaff, role, udharFilter, udharSearch]);
 
+  // Optimistic local update on Quick Sale save — never blocks UI, never disables Refresh, never re-fetches full history
+  const handleQuickSaleSaved = useCallback(
+    (savedTx?: any) => {
+      if (savedTx && !savedTx.isVoid) {
+        const received = Number(savedTx.amount) || 0;
+        const pending = Number(savedTx.pendingAmount) || 0;
+        const isCash = savedTx.paymentMode === 'CASH';
+        const isUPI = savedTx.paymentMode === 'UPI';
+
+        setStats((prev) => {
+          if (!prev) return prev;
+          const alreadyExists = prev.transactions.some((t: any) => t.id === savedTx.id);
+          if (alreadyExists) return prev;
+
+          const nextTotalCash = Number(
+            (prev.totalCash + (isCash && received > 0 ? received : 0)).toFixed(2)
+          );
+          const nextTotalUPI = Number(
+            (prev.totalUPI + (isUPI && received > 0 ? received : 0)).toFixed(2)
+          );
+          const nextSalesCash = Number(
+            ((prev.salesCashToday ?? prev.totalCash) + (isCash && received > 0 ? received : 0)).toFixed(2)
+          );
+          const nextSalesUPI = Number(
+            ((prev.salesUpiToday ?? prev.totalUPI) + (isUPI && received > 0 ? received : 0)).toFixed(2)
+          );
+          const nextTotalSales = Number((prev.totalSales + received).toFixed(2));
+          const nextNetCash = Number(
+            (prev.openingBalance + nextTotalCash - prev.totalExpenses).toFixed(2)
+          );
+          const nextPendingToday = Number(
+            ((prev.totalPendingToday || 0) + (pending > 0 ? pending : 0)).toFixed(2)
+          );
+
+          return {
+            ...prev,
+            transactions: [savedTx, ...prev.transactions],
+            totalCash: nextTotalCash,
+            totalUPI: nextTotalUPI,
+            salesCashToday: nextSalesCash,
+            salesUpiToday: nextSalesUPI,
+            totalSales: nextTotalSales,
+            netExpectedCash: nextNetCash,
+            totalCount: prev.totalCount + 1,
+            cashCount: prev.cashCount + (isCash && received > 0 ? 1 : 0),
+            upiCount: prev.upiCount + (isUPI && received > 0 ? 1 : 0),
+            totalPendingToday: nextPendingToday,
+            pendingTodayCount: (prev.pendingTodayCount || 0) + (pending > 0 ? 1 : 0),
+            allPendingTotal: Number(
+              ((prev.allPendingTotal || 0) + (pending > 0 ? pending : 0)).toFixed(2)
+            ),
+            allPendingCount: (prev.allPendingCount || 0) + (pending > 0 ? 1 : 0),
+          };
+        });
+
+        if (pending > 0) {
+          setUdharTotalPending((prev) => Number((prev + pending).toFixed(2)));
+          setUdharPendingCount((prev) => prev + 1);
+          const matchesFilter =
+            udharFilter === 'ALL' ||
+            udharFilter === 'PENDING' ||
+            (udharFilter === 'PARTIAL' && savedTx.paymentStatus === 'PARTIAL');
+          if (matchesFilter && !udharSearch.trim()) {
+            setUdharRecords((prev) =>
+              prev.some((r) => r.id === savedTx.id) ? prev : [savedTx, ...prev]
+            );
+          }
+        }
+      }
+
+      // Silent background sync of today's totals only (no skeletons, no Refresh lock, no history re-fetch)
+      void syncTodayStatsSilently();
+      if (!savedTx) {
+        void fetchUdharRecords();
+      }
+    },
+    [udharFilter, udharSearch, syncTodayStatsSilently, fetchUdharRecords]
+  );
+
   // Initial single parallel load once auth finishes resolving
   useEffect(() => {
     if (authLoading) return;
-    fetchData();
+    fetchData('initial');
   }, [authLoading, fetchData]);
 
   // Switching history month/year fetches ONLY that month's ledger rows
@@ -798,12 +955,13 @@ export default function DailySalesPage() {
           </button>
 
           <button
-            onClick={fetchData}
-            disabled={loading}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm active:scale-95 disabled:opacity-50 whitespace-nowrap"
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={isRefreshing}
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm active:scale-95 disabled:opacity-50 whitespace-nowrap cursor-pointer disabled:cursor-wait"
           >
-            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
           </button>
         </div>
       </div>
@@ -862,10 +1020,7 @@ export default function DailySalesPage() {
             </button>
           </div>
           <QuickSaleForm
-            onTransactionSaved={() => {
-              fetchData();
-              fetchUdharRecords();
-            }}
+            onTransactionSaved={handleQuickSaleSaved}
             showRecentFeed={false}
           />
         </div>

@@ -19,6 +19,11 @@ export interface QuickSaleProductOption {
   unit: string;
 }
 
+export interface QuickSaleCartItemInput {
+  productId: string;
+  quantity: number;
+}
+
 export interface CreateQuickTransactionInput {
   amount: number; // Total sale bill amount (e.g. ₹200)
   paymentMode: PaymentModeType;
@@ -27,8 +32,9 @@ export interface CreateQuickTransactionInput {
   receivedAmount?: number; // Amount actually received now (e.g. ₹120); defaults to full amount
   customerName?: string; // Required when pending balance > 0
   customerPhone?: string; // Optional 10-digit Indian mobile number
-  productId?: string | null; // Optional linked product to auto-deduct stock
-  quantity?: number; // Quantity sold when linked to a product (defaults to 1)
+  items?: QuickSaleCartItemInput[]; // Multi-product cart items (all decremented atomically)
+  productId?: string | null; // Backwards-compatible single-product link
+  quantity?: number; // Quantity sold when using legacy single-product fields
   performedBy?: string; // Operator label for InventoryLog
 }
 
@@ -152,19 +158,37 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
     const paymentStatus: SalePaymentStatusType =
       pendingAmount <= 0 ? 'PAID' : receivedAmount <= 0 ? 'CREDIT' : 'PARTIAL';
 
-    const linkedProductId = data.productId?.trim() || null;
-    const rawQty = linkedProductId ? Number(data.quantity ?? 1) : 0;
+    // Normalize multi-item cart (and keep legacy single productId/quantity compatible)
+    const rawItems: QuickSaleCartItemInput[] =
+      data.items && data.items.length > 0
+        ? data.items
+        : data.productId?.trim()
+          ? [{ productId: data.productId.trim(), quantity: Number(data.quantity ?? 1) }]
+          : [];
 
-    if (linkedProductId && (!Number.isInteger(rawQty) || rawQty < 1)) {
-      return {
-        success: false,
-        error: 'Quantity must be a whole number of at least 1.',
-      };
+    // Merge duplicate productId rows by summing quantity
+    const mergedMap = new Map<string, number>();
+    for (const item of rawItems) {
+      const pid = item.productId?.trim();
+      const qty = Number(item.quantity);
+      if (!pid) continue;
+      if (!Number.isInteger(qty) || qty < 1) {
+        return {
+          success: false,
+          error: 'Each product quantity must be a whole number of at least 1.',
+        };
+      }
+      mergedMap.set(pid, (mergedMap.get(pid) ?? 0) + qty);
     }
+
+    const cartEntries = Array.from(mergedMap.entries()).map(([productId, quantity]) => ({
+      productId,
+      quantity,
+    }));
 
     const scope = await getScopeWhere();
 
-    if (!linkedProductId) {
+    if (cartEntries.length === 0) {
       const transaction = await prisma.transaction.create({
         data: {
           // `amount` strictly stores cash/UPI RECEIVED NOW so EOD drawer math only counts collected money.
@@ -189,47 +213,71 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
       revalidatePath('/daily-sales');
       revalidatePath('/');
 
-      return { success: true, transaction, stockInfo: null };
+      return { success: true, transaction, stockInfo: null, stockUpdates: [] };
     }
 
-    // Product-linked Quick Sale: atomically decrement stock (prevent negative stock) & log InventoryLog + EOD Transaction
-    const { transaction, stockInfo } = await prisma.$transaction(async (tx) => {
-      const product = await tx.product.findFirst({
-        where: { id: linkedProductId, ...scope },
+    // Multi-product Quick Sale: atomically decrement EVERY item's stock in one transaction
+    const { transaction, stockUpdates } = await prisma.$transaction(async (tx) => {
+      const productIds = cartEntries.map((c) => c.productId);
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds }, ...scope },
         select: {
           id: true,
           name: true,
           sku: true,
+          sellingPrice: true,
           currentStock: true,
           minStock: true,
           unit: true,
         },
       });
+      const productById = new Map(products.map((p) => [p.id, p]));
 
-      if (!product) {
-        throw new Error('Selected product was not found.');
+      const prepared: Array<{
+        product: (typeof products)[number];
+        quantity: number;
+        remainingStock: number;
+      }> = [];
+
+      for (const entry of cartEntries) {
+        const product = productById.get(entry.productId);
+        if (!product) {
+          throw new Error('One of the selected products was not found.');
+        }
+
+        const decremented = await tx.product.updateMany({
+          where: {
+            id: product.id,
+            ...scope,
+            currentStock: { gte: entry.quantity },
+          },
+          data: {
+            currentStock: { decrement: entry.quantity },
+          },
+        });
+
+        if (decremented.count === 0) {
+          throw new Error(
+            `Insufficient stock for ${product.name} (${product.currentStock} ${product.unit} available, ${entry.quantity} requested).`
+          );
+        }
+
+        prepared.push({
+          product,
+          quantity: entry.quantity,
+          remainingStock: product.currentStock - entry.quantity,
+        });
       }
 
-      const decremented = await tx.product.updateMany({
-        where: {
-          id: product.id,
-          ...scope,
-          currentStock: { gte: rawQty },
-        },
-        data: {
-          currentStock: { decrement: rawQty },
-        },
-      });
+      const defaultNote =
+        prepared.length === 1
+          ? `${prepared[0].product.name} (${prepared[0].product.sku}) × ${prepared[0].quantity}`
+          : prepared
+              .map((p) => `${p.product.name} × ${p.quantity}`)
+              .join(', ')
+              .slice(0, 240);
 
-      if (decremented.count === 0) {
-        throw new Error(
-          `Insufficient stock for ${product.name} (${product.currentStock} ${product.unit} available, ${rawQty} requested).`
-        );
-      }
-
-      const remainingStock = product.currentStock - rawQty;
-      const effectiveNote =
-        trimmedNote || `${product.name} (${product.sku}) × ${rawQty}`;
+      const single = prepared.length === 1 ? prepared[0] : null;
 
       const createdTx = await tx.transaction.create({
         data: {
@@ -241,46 +289,62 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
           paymentStatus,
           isDemo: scope.isDemo,
           paymentMode: data.paymentMode,
-          note: effectiveNote,
-          productId: product.id,
-          quantitySold: rawQty,
+          note: trimmedNote || defaultNote,
+          // Keep legacy single-product fields populated when exactly 1 item is sold
+          productId: single ? single.product.id : null,
+          quantitySold: single ? single.quantity : null,
+          items: {
+            create: prepared.map((p) => ({
+              productId: p.product.id,
+              productName: p.product.name,
+              sku: p.product.sku,
+              quantity: p.quantity,
+              unitPrice: Number(p.product.sellingPrice) || 0,
+              isDemo: scope.isDemo,
+            })),
+          },
         },
         include: {
+          items: true,
           settlements: {
             orderBy: { settledAt: 'desc' },
           },
         },
       });
 
-      await tx.inventoryLog.create({
-        data: {
-          productId: product.id,
-          productName: product.name,
-          sku: product.sku,
+      const reasonLabel = pendingAmount > 0 ? 'Quick Sale (Partial / Udhar)' : 'Quick Sale';
+      await tx.inventoryLog.createMany({
+        data: prepared.map((p) => ({
+          productId: p.product.id,
+          productName: p.product.name,
+          sku: p.product.sku,
           type: 'Stock Out',
-          quantity: rawQty,
-          remaining: remainingStock,
-          unitPrice: roundMoney(totalAmount / rawQty),
-          reason: pendingAmount > 0 ? 'Quick Sale (Partial / Udhar)' : 'Quick Sale',
+          quantity: p.quantity,
+          remaining: p.remainingStock,
+          unitPrice: roundMoney(
+            prepared.length === 1
+              ? totalAmount / p.quantity
+              : Number(p.product.sellingPrice) || 0
+          ),
+          reason: reasonLabel,
           referenceId: createdTx.id,
           performedBy: data.performedBy || 'Counter Staff',
           isDemo: scope.isDemo,
-        },
+        })),
       });
 
-      return {
-        transaction: createdTx,
-        stockInfo: {
-          productId: product.id,
-          productName: product.name,
-          sku: product.sku,
-          quantitySold: rawQty,
-          remainingStock,
-          minStock: product.minStock,
-          unit: product.unit,
-          isLowStock: remainingStock <= product.minStock,
-        },
-      };
+      const updates = prepared.map((p) => ({
+        productId: p.product.id,
+        productName: p.product.name,
+        sku: p.product.sku,
+        quantitySold: p.quantity,
+        remainingStock: p.remainingStock,
+        minStock: p.product.minStock,
+        unit: p.product.unit,
+        isLowStock: p.remainingStock <= p.product.minStock,
+      }));
+
+      return { transaction: createdTx, stockUpdates: updates };
     });
 
     revalidatePath('/quick-sale');
@@ -288,7 +352,12 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
     revalidatePath('/products');
     revalidatePath('/');
 
-    return { success: true, transaction, stockInfo };
+    return {
+      success: true,
+      transaction,
+      stockInfo: stockUpdates[0] ?? null,
+      stockUpdates,
+    };
   } catch (error: any) {
     console.error('createQuickTransaction error:', error);
     return { success: false, error: error.message || 'Failed to record transaction' };
@@ -304,8 +373,8 @@ export async function voidSale(id: string, userRole?: string) {
   try {
     const scope = await getScopeWhere();
 
-    const { voidedTx, restoredStock } = await prisma.$transaction(async (tx) => {
-      // Re-read settlements inside the transaction to close any race window
+    const { voidedTx, restoredItems } = await prisma.$transaction(async (tx) => {
+      // Re-read settlements & cart items inside the transaction to close any race window
       const current = await tx.transaction.findFirst({
         where: { id, ...scope },
         select: {
@@ -313,6 +382,12 @@ export async function voidSale(id: string, userRole?: string) {
           productId: true,
           quantitySold: true,
           isVoid: true,
+          items: {
+            select: {
+              productId: true,
+              quantity: true,
+            },
+          },
           _count: { select: { settlements: true } },
         },
       });
@@ -343,51 +418,64 @@ export async function voidSale(id: string, userRole?: string) {
         where: { id },
       });
 
-      let restored: {
+      const itemsToRestore: Array<{ productId: string; quantity: number }> = [];
+      if (current.items.length > 0) {
+        for (const item of current.items) {
+          if (item.productId && item.quantity > 0) {
+            itemsToRestore.push({ productId: item.productId, quantity: item.quantity });
+          }
+        }
+      } else if (current.productId) {
+        const qtyToRestore = current.quantitySold ?? 1;
+        if (qtyToRestore > 0) {
+          itemsToRestore.push({ productId: current.productId, quantity: qtyToRestore });
+        }
+      }
+
+      const restored: Array<{
         productId: string;
         productName: string;
         sku: string;
         quantityRestored: number;
         remainingStock: number;
-      } | null = null;
+      }> = [];
 
-      const qtyToRestore = current.quantitySold ?? 1;
-      if (current.productId && qtyToRestore > 0) {
+      for (const entry of itemsToRestore) {
         const product = await tx.product.findFirst({
-          where: { id: current.productId, ...scope },
+          where: { id: entry.productId, ...scope },
           select: { id: true, name: true, sku: true },
         });
-        if (product) {
-          const updatedProduct = await tx.product.update({
-            where: { id: product.id },
-            data: { currentStock: { increment: qtyToRestore } },
-            select: { currentStock: true },
-          });
-          await tx.inventoryLog.create({
-            data: {
-              productId: product.id,
-              productName: product.name,
-              sku: product.sku,
-              type: 'Stock In',
-              quantity: qtyToRestore,
-              remaining: updatedProduct.currentStock,
-              reason: 'Quick Sale Voided (Stock Restored)',
-              referenceId: current.id,
-              performedBy: userRole || 'Counter Staff',
-              isDemo: scope.isDemo,
-            },
-          });
-          restored = {
+        if (!product) continue;
+
+        const updatedProduct = await tx.product.update({
+          where: { id: product.id },
+          data: { currentStock: { increment: entry.quantity } },
+          select: { currentStock: true },
+        });
+        await tx.inventoryLog.create({
+          data: {
             productId: product.id,
             productName: product.name,
             sku: product.sku,
-            quantityRestored: qtyToRestore,
-            remainingStock: updatedProduct.currentStock,
-          };
-        }
+            type: 'Stock In',
+            quantity: entry.quantity,
+            remaining: updatedProduct.currentStock,
+            reason: 'Quick Sale Voided (Stock Restored)',
+            referenceId: current.id,
+            performedBy: userRole || 'Counter Staff',
+            isDemo: scope.isDemo,
+          },
+        });
+        restored.push({
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          quantityRestored: entry.quantity,
+          remainingStock: updatedProduct.currentStock,
+        });
       }
 
-      return { voidedTx: updatedTx, restoredStock: restored };
+      return { voidedTx: updatedTx, restoredItems: restored };
     });
 
     revalidatePath('/quick-sale');
@@ -395,7 +483,12 @@ export async function voidSale(id: string, userRole?: string) {
     revalidatePath('/products');
     revalidatePath('/');
 
-    return { success: true, transaction: voidedTx, restoredStock };
+    return {
+      success: true,
+      transaction: voidedTx,
+      restoredStock: restoredItems[0] ?? null,
+      restoredItems,
+    };
   } catch (error: any) {
     console.error('voidSale error:', error);
     return { success: false, error: error.message || 'Failed to void transaction' };

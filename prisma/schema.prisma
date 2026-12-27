@@ -91,6 +91,7 @@ model Product {
   inventoryLogs    InventoryLog[]
   invoiceItems     InvoiceItem[]
   quickSales       Transaction[]
+  quickSaleItems   QuickSaleItem[]
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 
@@ -205,6 +206,7 @@ model Transaction {
   productId     String?
   product       Product?          @relation(fields: [productId], references: [id], onDelete: SetNull)
   quantitySold  Int?              @default(1)
+  items         QuickSaleItem[]
   settlements   UdharSettlement[]
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @default(now()) @updatedAt
@@ -213,6 +215,24 @@ model Transaction {
   @@index([isDemo, paymentStatus])
   @@index([isDemo, customerPhone])
   @@index([productId])
+}
+
+model QuickSaleItem {
+  id            String      @id @default(cuid())
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  productId     String?
+  product       Product?    @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productName   String
+  sku           String
+  quantity      Int
+  unitPrice     Float
+  isDemo        Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+
+  @@index([transactionId])
+  @@index([productId])
+  @@index([isDemo])
 }
 
 model UdharSettlement {
