@@ -97,6 +97,12 @@ export async function createProduct(data: any, userRole?: string) {
     const generatedBarcode =
       data.barcode || `890${Math.floor(100000000 + Math.random() * 900000000)}`;
 
+    const rawMinStock = data.minStock;
+    const parsedMinStock =
+      rawMinStock !== null && rawMinStock !== undefined && String(rawMinStock).trim() !== ''
+        ? Number(rawMinStock)
+        : NaN;
+
     const newProduct = await prisma.product.create({
       data: {
         name: data.name,
@@ -104,7 +110,7 @@ export async function createProduct(data: any, userRole?: string) {
         barcode: generatedBarcode,
         categoryId: data.category,
         currentStock: Number(data.currentStock) || 0,
-        minStock: Number(data.minStock) || 5,
+        minStock: Number.isNaN(parsedMinStock) ? 5 : Math.max(0, Math.floor(parsedMinStock)),
         maxStock: Number(data.maxStock) || 500,
         sellingPrice: Number(data.sellingPrice) || 0,
         costPrice: Number(data.costPrice) || 0,
@@ -175,6 +181,12 @@ export async function updateProduct(id: string, data: any, userRole?: string) {
     const scope = await getScopeWhere();
     await assertInScope(scope, { productId: id, categoryId: data.category, vendorId: data.vendor || null });
 
+    const rawMinStock = data.minStock;
+    const parsedMinStock =
+      rawMinStock !== null && rawMinStock !== undefined && String(rawMinStock).trim() !== ''
+        ? Number(rawMinStock)
+        : NaN;
+
     const updated = await prisma.product.update({
       where: { id },
       data: {
@@ -183,7 +195,7 @@ export async function updateProduct(id: string, data: any, userRole?: string) {
         barcode: data.barcode,
         categoryId: data.category,
         currentStock: Number(data.currentStock),
-        minStock: Number(data.minStock),
+        minStock: Number.isNaN(parsedMinStock) ? undefined : Math.max(0, Math.floor(parsedMinStock)),
         sellingPrice: Number(data.sellingPrice),
         costPrice: Number(data.costPrice),
         unit: data.unit,

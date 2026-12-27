@@ -59,8 +59,8 @@ export default function AddProductModal({
         barcode: initialData.barcode || '',
         category: initialData.category?._id || initialData.category || '',
         vendor: initialData.vendor?._id || initialData.vendor || '',
-        currentStock: String(initialData.currentStock || 0),
-        minStock: String(initialData.minStock || 5),
+        currentStock: String(initialData.currentStock ?? 0),
+        minStock: String(initialData.minStock ?? 5),
         sellingPrice: String(initialData.sellingPrice || ''),
         costPrice: String(initialData.costPrice || ''),
         unit: initialData.unit || 'units',
@@ -300,6 +300,7 @@ export default function AddProductModal({
               <label className="block font-semibold text-slate-700 mb-1">Min Threshold</label>
               <input
                 type="number"
+                min="0"
                 value={formData.minStock}
                 onChange={(e) => setFormData({ ...formData, minStock: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"

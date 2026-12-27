@@ -4,8 +4,10 @@ import prisma from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
 import { getScopeWhere } from '@/lib/dataScope';
 import { syncLowStockNeedItems } from '@/lib/lowStockNeedSync';
+import { resolveTransactionSplit } from '@/lib/udharHelpers';
 
 export type PaymentModeType = 'CASH' | 'UPI';
+export type TransactionPaymentModeType = 'CASH' | 'UPI' | 'SPLIT';
 export type SalePaymentStatusType = 'PAID' | 'PARTIAL' | 'CREDIT' | 'SETTLED';
 export type UdharFilterType = 'ALL' | 'PENDING' | 'PARTIAL' | 'SETTLED';
 
@@ -27,7 +29,9 @@ export interface QuickSaleCartItemInput {
 
 export interface CreateQuickTransactionInput {
   amount: number; // Total sale bill amount (e.g. ₹200)
-  paymentMode: PaymentModeType;
+  paymentMode: TransactionPaymentModeType;
+  cashAmount?: number; // Required when paymentMode === 'SPLIT'
+  upiAmount?: number; // Required when paymentMode === 'SPLIT'
   note?: string;
   isPartialPayment?: boolean;
   receivedAmount?: number; // Amount actually received now (e.g. ₹120); defaults to full amount
@@ -110,8 +114,12 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
       return { success: false, error: 'Total sale amount must be greater than 0' };
     }
 
-    if (data.paymentMode !== 'CASH' && data.paymentMode !== 'UPI') {
-      return { success: false, error: 'Payment mode must be CASH or UPI' };
+    if (
+      data.paymentMode !== 'CASH' &&
+      data.paymentMode !== 'UPI' &&
+      data.paymentMode !== 'SPLIT'
+    ) {
+      return { success: false, error: 'Payment mode must be CASH, UPI, or SPLIT' };
     }
 
     const totalAmount = roundMoney(rawTotal);
@@ -134,6 +142,45 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
           error: 'Amount received now cannot exceed the total sale amount',
         };
       }
+    }
+
+    let cashAmount = 0;
+    let upiAmount = 0;
+    if (data.paymentMode === 'SPLIT') {
+      if (receivedAmount <= 0) {
+        return {
+          success: false,
+          error: 'Split payment requires an amount received greater than ₹0.',
+        };
+      }
+      const parsedCash = Number(data.cashAmount);
+      const parsedUpi = Number(data.upiAmount);
+      if (isNaN(parsedCash) || isNaN(parsedUpi) || parsedCash < 0 || parsedUpi < 0) {
+        return {
+          success: false,
+          error: 'Cash and UPI amounts must be valid non-negative numbers.',
+        };
+      }
+      if (parsedCash <= 0 || parsedUpi <= 0) {
+        return {
+          success: false,
+          error: 'Both Cash and UPI amounts must be greater than ₹0 for a split payment.',
+        };
+      }
+      if (Math.abs(parsedCash + parsedUpi - receivedAmount) > 0.01) {
+        return {
+          success: false,
+          error: `Cash (₹${roundMoney(parsedCash).toFixed(2)}) + UPI (₹${roundMoney(parsedUpi).toFixed(2)}) must equal ₹${receivedAmount.toFixed(2)}.`,
+        };
+      }
+      cashAmount = roundMoney(parsedCash);
+      upiAmount = roundMoney(receivedAmount - cashAmount);
+    } else if (data.paymentMode === 'CASH') {
+      cashAmount = receivedAmount;
+      upiAmount = 0;
+    } else {
+      cashAmount = 0;
+      upiAmount = receivedAmount;
     }
 
     const pendingAmount = roundMoney(Math.max(0, totalAmount - receivedAmount));
@@ -201,6 +248,8 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
           paymentStatus,
           isDemo: scope.isDemo,
           paymentMode: data.paymentMode,
+          cashAmount,
+          upiAmount,
           note: trimmedNote || null,
         },
         include: {
@@ -290,6 +339,8 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
           paymentStatus,
           isDemo: scope.isDemo,
           paymentMode: data.paymentMode,
+          cashAmount,
+          upiAmount,
           note: trimmedNote || defaultNote,
           // Keep legacy single-product fields populated when exactly 1 item is sold
           productId: single ? single.product.id : null,
@@ -342,7 +393,7 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
         remainingStock: p.remainingStock,
         minStock: p.product.minStock,
         unit: p.product.unit,
-        isLowStock: p.remainingStock <= p.product.minStock,
+        isLowStock: p.product.minStock > 0 && p.remainingStock <= p.product.minStock,
       }));
 
       return { transaction: createdTx, stockUpdates: updates };
@@ -542,12 +593,21 @@ export async function togglePaymentMode(id: string, userRole?: string) {
       };
     }
 
+    if (existing.paymentMode === 'SPLIT') {
+      return {
+        success: false,
+        error: 'Split payment transactions cannot be switched between Cash and UPI.',
+      };
+    }
+
     const nextMode: PaymentModeType = existing.paymentMode === 'CASH' ? 'UPI' : 'CASH';
 
     const updated = await prisma.transaction.update({
       where: { id },
       data: {
         paymentMode: nextMode,
+        cashAmount: nextMode === 'CASH' ? existing.amount : 0,
+        upiAmount: nextMode === 'UPI' ? existing.amount : 0,
       },
     });
 
@@ -1253,6 +1313,8 @@ export async function getTodaySalesStats(userRole?: string) {
             customerPhone: true,
             paymentStatus: true,
             paymentMode: true,
+            cashAmount: true,
+            upiAmount: true,
             note: true,
             isVoid: true,
             createdAt: true,
@@ -1346,11 +1408,13 @@ export async function getTodaySalesStats(userRole?: string) {
       if (tx.isVoid) continue; // Exclude voided/soft-deleted sales from drawer totals
       // `tx.amount` holds only the money actually received at the time of sale (never pending udhar balance).
       if (tx.amount > 0) {
-        if (tx.paymentMode === 'CASH') {
-          salesCashToday += tx.amount;
+        const split = resolveTransactionSplit(tx);
+        if (split.cash > 0) {
+          salesCashToday += split.cash;
           cashCount += 1;
-        } else if (tx.paymentMode === 'UPI') {
-          salesUpiToday += tx.amount;
+        }
+        if (split.upi > 0) {
+          salesUpiToday += split.upi;
           upiCount += 1;
         }
       }
@@ -1503,6 +1567,8 @@ export async function checkPendingDayClosings(userRole?: string) {
           amount: true,
           pendingAmount: true,
           paymentMode: true,
+          cashAmount: true,
+          upiAmount: true,
           createdAt: true,
         },
         orderBy: { createdAt: 'desc' },
@@ -1610,12 +1676,14 @@ export async function checkPendingDayClosings(userRole?: string) {
           if (txTime >= start.getTime() && txTime <= end.getTime()) {
             dayTxnCount++;
             if (tx.amount > 0) {
-              if (tx.paymentMode === 'CASH') {
-                daySalesCash += tx.amount;
-                dayCash += tx.amount;
-              } else if (tx.paymentMode === 'UPI') {
-                daySalesUPI += tx.amount;
-                dayUPI += tx.amount;
+              const split = resolveTransactionSplit(tx);
+              if (split.cash > 0) {
+                daySalesCash += split.cash;
+                dayCash += split.cash;
+              }
+              if (split.upi > 0) {
+                daySalesUPI += split.upi;
+                dayUPI += split.upi;
               }
             }
             if (tx.pendingAmount > 0) {
@@ -1736,10 +1804,10 @@ export async function closeBackdatedDay(
       dayTxs.reduce((s, t) => s + (Number(t.pendingAmount) || 0), 0)
     );
     const salesCash = roundMoney(
-      dayTxs.filter((t) => t.paymentMode === 'CASH').reduce((s, t) => s + t.amount, 0)
+      dayTxs.reduce((s, t) => s + resolveTransactionSplit(t).cash, 0)
     );
     const salesUPI = roundMoney(
-      dayTxs.filter((t) => t.paymentMode === 'UPI').reduce((s, t) => s + t.amount, 0)
+      dayTxs.reduce((s, t) => s + resolveTransactionSplit(t).upi, 0)
     );
     const settledCash = roundMoney(
       daySettlements.filter((st) => st.paymentMode === 'CASH').reduce((s, st) => s + st.amount, 0)

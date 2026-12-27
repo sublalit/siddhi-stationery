@@ -37,8 +37,12 @@ export default function ProductCard({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isImageOpen]);
 
-  const stock = Number(product.currentStock) || 0;
-  const minStock = Number(product.minStock) || 5;
+  const stock = Number(product.currentStock ?? 0);
+  const rawMinStock =
+    product.minStock !== null && product.minStock !== undefined
+      ? Number(product.minStock)
+      : NaN;
+  const minStock = Number.isNaN(rawMinStock) ? 5 : rawMinStock;
   const sellingPrice = (Number(product.sellingPrice) || 0).toFixed(2);
 
   let stockBadgeColor = 'bg-[#00aeef] text-white';
@@ -47,7 +51,7 @@ export default function ProductCard({
   if (stock === 0) {
     stockBadgeColor = 'bg-red-500 text-white';
     stockBadgeText = 'Out of Stock';
-  } else if (stock <= minStock) {
+  } else if (minStock > 0 && stock <= minStock) {
     stockBadgeColor = 'bg-amber-500 text-white';
     stockBadgeText = 'Low Stock';
   }

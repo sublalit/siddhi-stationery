@@ -87,11 +87,18 @@ export async function syncLowStockNeedItems(
     const toResolveIds: string[] = [];
 
     for (const product of products) {
-      const stock = Number(product.currentStock) || 0;
-      const threshold = Number(product.minStock) || 0;
+      const stock = Number(product.currentStock ?? 0);
+      const rawThreshold =
+        product.minStock !== null && product.minStock !== undefined
+          ? Number(product.minStock)
+          : NaN;
+      const threshold = Number.isNaN(rawThreshold) ? 5 : rawThreshold;
       const existingActive = activeByProductId.get(product.id) ?? [];
 
-      if (stock <= threshold) {
+      // Treat minStock === 0 as low-stock alert disabled (only flag if stock < 0)
+      const isBelowThreshold = threshold > 0 ? stock <= threshold : stock < 0;
+
+      if (isBelowThreshold) {
         const shouldBeUrgent = stock === 0;
         if (existingActive.length === 0) {
           const suggestedQty = computeSuggestedRestockQuantity(stock, threshold);

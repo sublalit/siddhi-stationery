@@ -36,7 +36,7 @@ import {
   togglePaymentMode,
   QuickNotePresetItem,
   QuickSaleProductOption,
-  PaymentModeType,
+  TransactionPaymentModeType,
   UdharFilterType,
 } from '@/lib/actions/sales';
 import { useAuth } from '@/lib/authContext';
@@ -44,10 +44,12 @@ import SettleUdharModal from '@/components/sales/SettleUdharModal';
 import {
   buildCallHref,
   buildWhatsAppReminderUrl,
+  formatSplitMoney,
   getTotalBillAmount,
   getTotalReceivedAmount,
   isValidIndianMobile,
   normalizeIndianMobile,
+  resolveTransactionSplit,
   type UdharTransactionLike,
 } from '@/lib/udharHelpers';
 import {
@@ -166,15 +168,20 @@ export default function QuickSaleForm({
   const [receivedNow, setReceivedNow] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [isSplitMode, setIsSplitMode] = useState<boolean>(false);
+  const [splitCashInput, setSplitCashInput] = useState<string>('');
+  const [splitUpiInput, setSplitUpiInput] = useState<string>('');
   const [recentFilter, setRecentFilter] = useState<UdharFilterType>('ALL');
   const [recentSearch, setRecentSearch] = useState<string>('');
   const [settlingTx, setSettlingTx] = useState<UdharTransactionLike | null>(null);
-  const [submittingMode, setSubmittingMode] = useState<PaymentModeType | null>(null);
+  const [submittingMode, setSubmittingMode] = useState<TransactionPaymentModeType | null>(null);
   const [lastSuccess, setLastSuccess] = useState<{
     totalAmount: number;
     receivedAmount: number;
     pendingAmount: number;
-    mode: PaymentModeType;
+    mode: TransactionPaymentModeType;
+    cashAmount?: number;
+    upiAmount?: number;
     customerName?: string;
     stockUpdates?: Array<{
       productId: string;
@@ -205,6 +212,7 @@ export default function QuickSaleForm({
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
 
   const amountInputRef = useRef<HTMLInputElement>(null);
+  const splitCashInputRef = useRef<HTMLInputElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
   const newPresetInputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -636,7 +644,7 @@ export default function QuickSaleForm({
   };
 
 
-  const handleSubmit = async (mode: PaymentModeType) => {
+  const handleSubmit = async (mode: TransactionPaymentModeType) => {
     setErrorMessage(null);
     const parsedAmount = parseFloat(amount);
 
@@ -681,11 +689,40 @@ export default function QuickSaleForm({
       return;
     }
 
+    let splitCashValue: number | undefined;
+    let splitUpiValue: number | undefined;
+    if (mode === 'SPLIT') {
+      if (finalReceived <= 0) {
+        setErrorMessage('Split payment requires an amount received greater than ₹0.');
+        return;
+      }
+      const parsedCash = splitCashInput.trim() === '' ? NaN : parseFloat(splitCashInput);
+      const parsedUpi = splitUpiInput.trim() === '' ? NaN : parseFloat(splitUpiInput);
+      if (isNaN(parsedCash) || isNaN(parsedUpi) || parsedCash < 0 || parsedUpi < 0) {
+        setErrorMessage('Enter valid non-negative Cash and UPI received amounts.');
+        return;
+      }
+      if (parsedCash <= 0 || parsedUpi <= 0) {
+        setErrorMessage('Both Cash and UPI amounts must be greater than ₹0 for a split payment.');
+        return;
+      }
+      if (Math.abs(parsedCash + parsedUpi - finalReceived) > 0.01) {
+        setErrorMessage(
+          `Cash (${formatSplitMoney(parsedCash)}) + UPI (${formatSplitMoney(parsedUpi)}) must equal ${formatSplitMoney(finalReceived)}.`
+        );
+        return;
+      }
+      splitCashValue = Number(parsedCash.toFixed(2));
+      splitUpiValue = Number((finalReceived - splitCashValue).toFixed(2));
+    }
+
     try {
       setSubmittingMode(mode);
       const res = await createQuickTransaction({
         amount: parsedAmount,
         paymentMode: mode,
+        cashAmount: splitCashValue,
+        upiAmount: splitUpiValue,
         note: note.trim() || undefined,
         isPartialPayment,
         receivedAmount: isPartialPayment ? finalReceived : undefined,
@@ -736,6 +773,8 @@ export default function QuickSaleForm({
         receivedAmount: finalReceived,
         pendingAmount: pendingBalance,
         mode,
+        cashAmount: splitCashValue,
+        upiAmount: splitUpiValue,
         customerName: trimmedCustomer || undefined,
         stockUpdates: returnedUpdates,
       });
@@ -748,6 +787,9 @@ export default function QuickSaleForm({
       setReceivedNow('');
       setCustomerName('');
       setCustomerPhone('');
+      setIsSplitMode(false);
+      setSplitCashInput('');
+      setSplitUpiInput('');
 
       // Auto-dismiss success alert after 5 seconds (longer when low-stock warning is shown)
       setTimeout(() => {
@@ -769,7 +811,7 @@ export default function QuickSaleForm({
 
   // Keyboard shortcut: Press Enter with shift or tab
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !isPartialPayment) {
+    if (e.key === 'Enter' && !isPartialPayment && !isSplitMode) {
       e.preventDefault();
       // Default Enter: If Shift is held, submit as UPI, else Cash
       if (e.shiftKey) {
@@ -790,6 +832,59 @@ export default function QuickSaleForm({
       : 0;
   const isFullCreditEntry =
     isPartialPayment && parsedTotalValue > 0 && safeReceivedValue === 0;
+  const targetReceivedValue = Number(
+    (isPartialPayment ? safeReceivedValue : parsedTotalValue).toFixed(2)
+  );
+  const parsedSplitCash = splitCashInput.trim() === '' ? NaN : parseFloat(splitCashInput);
+  const parsedSplitUpi = splitUpiInput.trim() === '' ? NaN : parseFloat(splitUpiInput);
+  const splitSum =
+    !isNaN(parsedSplitCash) && !isNaN(parsedSplitUpi)
+      ? Number((parsedSplitCash + parsedSplitUpi).toFixed(2))
+      : NaN;
+  const isSplitValid =
+    targetReceivedValue > 0 &&
+    !isNaN(parsedSplitCash) &&
+    !isNaN(parsedSplitUpi) &&
+    parsedSplitCash > 0 &&
+    parsedSplitUpi > 0 &&
+    Math.abs(parsedSplitCash + parsedSplitUpi - targetReceivedValue) <= 0.01;
+
+  const handleSplitCashChange = (raw: string) => {
+    setSplitCashInput(raw);
+    setErrorMessage(null);
+    if (raw.trim() === '') {
+      setSplitUpiInput('');
+      return;
+    }
+    const c = parseFloat(raw);
+    if (!isNaN(c) && c >= 0 && targetReceivedValue > 0) {
+      const remainder = Number((targetReceivedValue - c).toFixed(2));
+      setSplitUpiInput(remainder >= 0 ? String(remainder) : '');
+    }
+  };
+
+  const handleSplitUpiChange = (raw: string) => {
+    setSplitUpiInput(raw);
+    setErrorMessage(null);
+    if (raw.trim() === '') {
+      setSplitCashInput('');
+      return;
+    }
+    const u = parseFloat(raw);
+    if (!isNaN(u) && u >= 0 && targetReceivedValue > 0) {
+      const remainder = Number((targetReceivedValue - u).toFixed(2));
+      setSplitCashInput(remainder >= 0 ? String(remainder) : '');
+    }
+  };
+
+  const handleSplitHalf = () => {
+    if (targetReceivedValue <= 0) return;
+    const halfCash = Number((targetReceivedValue / 2).toFixed(2));
+    const halfUpi = Number((targetReceivedValue - halfCash).toFixed(2));
+    setSplitCashInput(String(halfCash));
+    setSplitUpiInput(String(halfUpi));
+    setErrorMessage(null);
+  };
 
   const handlePresetClick = (presetAmount: number) => {
     setAmount(String(presetAmount));
@@ -845,11 +940,29 @@ export default function QuickSaleForm({
                   <>
                     <p className="text-sm font-bold break-words">
                       Recorded ₹{lastSuccess.totalAmount.toFixed(2)} sale — ₹{lastSuccess.receivedAmount.toFixed(2)} received
-                      {lastSuccess.receivedAmount > 0 ? ` (${lastSuccess.mode})` : ''}, ₹{lastSuccess.pendingAmount.toFixed(2)} pending (Udhar)
+                      {lastSuccess.receivedAmount > 0
+                        ? lastSuccess.mode === 'SPLIT' &&
+                          lastSuccess.cashAmount !== undefined &&
+                          lastSuccess.upiAmount !== undefined
+                          ? ` (SPLIT: ${formatSplitMoney(lastSuccess.cashAmount)} Cash + ${formatSplitMoney(lastSuccess.upiAmount)} UPI)`
+                          : ` (${lastSuccess.mode})`
+                        : ''}
+                      , ₹{lastSuccess.pendingAmount.toFixed(2)} pending (Udhar)
                       {lastSuccess.customerName ? ` for ${lastSuccess.customerName}` : ''}!
                     </p>
                     <p className="text-xs text-emerald-700">
                       Only ₹{lastSuccess.receivedAmount.toFixed(2)} was added to drawer / UPI totals. Pending balance is tracked under Receivables.
+                    </p>
+                  </>
+                ) : lastSuccess.mode === 'SPLIT' &&
+                  lastSuccess.cashAmount !== undefined &&
+                  lastSuccess.upiAmount !== undefined ? (
+                  <>
+                    <p className="text-sm font-bold">
+                      Recorded ₹{lastSuccess.totalAmount.toFixed(2)} as SPLIT ({formatSplitMoney(lastSuccess.cashAmount)} Cash + {formatSplitMoney(lastSuccess.upiAmount)} UPI)!
+                    </p>
+                    <p className="text-xs text-emerald-700">
+                      Revenue counted once. Drawer cash +{formatSplitMoney(lastSuccess.cashAmount)}, UPI +{formatSplitMoney(lastSuccess.upiAmount)}.
                     </p>
                   </>
                 ) : (
@@ -951,7 +1064,8 @@ export default function QuickSaleForm({
                       const inCartQty =
                         cartItems.find((i) => i.product.id === prod.id)?.quantity ?? 0;
                       const outOfStock = prod.currentStock <= 0;
-                      const lowStock = !outOfStock && prod.currentStock <= prod.minStock;
+                      const lowStock =
+                        !outOfStock && prod.minStock > 0 && prod.currentStock <= prod.minStock;
                       return (
                         <button
                           key={prod.id}
@@ -1008,7 +1122,8 @@ export default function QuickSaleForm({
                   const unitPrice = Number(product.sellingPrice) || 0;
                   const lineTotal = unitPrice * itemQty;
                   const isOut = product.currentStock <= 0;
-                  const isLow = !isOut && product.currentStock <= product.minStock;
+                  const isLow =
+                    !isOut && product.minStock > 0 && product.currentStock <= product.minStock;
                   const exceedsStock = product.currentStock < itemQty;
                   return (
                     <div
@@ -1576,30 +1691,171 @@ export default function QuickSaleForm({
                 </div>
               </button>
             </div>
+          ) : isSplitMode ? (
+            <div className="space-y-3 pt-2">
+              <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-3 animate-in fade-in slide-in-from-top-2 duration-150">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-950">
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-indigo-600" />
+                      Split Payment (Cash + UPI)
+                    </span>
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-indigo-800 font-mono">
+                      Target: {formatSplitMoney(targetReceivedValue)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {targetReceivedValue > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleSplitHalf}
+                        className="text-[10px] font-bold px-2 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+                      >
+                        50 / 50
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsSplitMode(false);
+                        setSplitCashInput('');
+                        setSplitUpiInput('');
+                        setErrorMessage(null);
+                      }}
+                      className="text-[10px] font-bold px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-emerald-900 flex items-center gap-1">
+                      <Banknote className="w-3 h-3 text-emerald-700" />
+                      Cash Received (₹)
+                    </label>
+                    <div className="relative">
+                      <span className="absolute inset-y-0 left-3 flex items-center text-slate-400 font-bold text-sm">
+                        ₹
+                      </span>
+                      <input
+                        ref={splitCashInputRef}
+                        type="number"
+                        inputMode="decimal"
+                        step="any"
+                        min="0"
+                        max={targetReceivedValue > 0 ? targetReceivedValue : undefined}
+                        placeholder={
+                          targetReceivedValue > 0
+                            ? `e.g. ${Number((targetReceivedValue * 0.6).toFixed(0))}`
+                            : '0'
+                        }
+                        value={splitCashInput}
+                        onChange={(e) => handleSplitCashChange(e.target.value)}
+                        className="w-full pl-7 pr-3 py-2.5 rounded-xl border border-emerald-300 bg-white text-base font-extrabold text-slate-900 focus:outline-none focus:border-emerald-600"
+                        disabled={submittingMode !== null}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-sky-900 flex items-center gap-1">
+                      <QrCode className="w-3 h-3 text-[#0284c7]" />
+                      UPI Received (₹)
+                    </label>
+                    <div className="relative">
+                      <span className="absolute inset-y-0 left-3 flex items-center text-slate-400 font-bold text-sm">
+                        ₹
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        step="any"
+                        min="0"
+                        max={targetReceivedValue > 0 ? targetReceivedValue : undefined}
+                        placeholder={
+                          targetReceivedValue > 0
+                            ? `e.g. ${Number((targetReceivedValue * 0.4).toFixed(0))}`
+                            : '0'
+                        }
+                        value={splitUpiInput}
+                        onChange={(e) => handleSplitUpiChange(e.target.value)}
+                        className="w-full pl-7 pr-3 py-2.5 rounded-xl border border-sky-300 bg-white text-base font-extrabold text-slate-900 focus:outline-none focus:border-[#0284c7]"
+                        disabled={submittingMode !== null}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  {isSplitValid ? (
+                    <span className="text-emerald-800 font-bold flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      {formatSplitMoney(parsedSplitCash)} Cash + {formatSplitMoney(parsedSplitUpi)} UPI = {formatSplitMoney(targetReceivedValue)}
+                      {isPartialPayment && calculatedPendingBalance > 0
+                        ? ` (+ ${formatSplitMoney(calculatedPendingBalance)} Udhar)`
+                        : ''}
+                    </span>
+                  ) : (
+                    <span className="text-indigo-900/80 font-medium">
+                      {!isNaN(splitSum) && targetReceivedValue > 0
+                        ? `Current sum: ${formatSplitMoney(splitSum)} (must equal ${formatSplitMoney(targetReceivedValue)}, both Cash & UPI > ₹0)`
+                        : 'Enter either Cash or UPI — the other amount auto-calculates.'}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleSubmit('SPLIT')}
+                disabled={submittingMode !== null || !isSplitValid}
+                className="w-full flex items-center justify-center gap-3 px-6 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 text-white font-extrabold text-base sm:text-lg shadow-lg shadow-indigo-800/25 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {submittingMode === 'SPLIT' ? (
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                ) : (
+                  <ArrowLeftRight className="w-6 h-6" />
+                )}
+                <div className="text-left">
+                  <span className="block leading-none">
+                    {isSplitValid
+                      ? `Record ${formatSplitMoney(targetReceivedValue)} Split (${formatSplitMoney(parsedSplitCash)} Cash + ${formatSplitMoney(parsedSplitUpi)} UPI)`
+                      : 'Record Split Payment'}
+                  </span>
+                  <span className="text-[10px] font-normal text-indigo-100 opacity-90 leading-tight">
+                    {isPartialPayment && calculatedPendingBalance > 0
+                      ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar) • stock deducted once`
+                      : 'Revenue counted once • drawer & UPI updated separately'}
+                  </span>
+                </div>
+              </button>
+            </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
               {/* CASH SUBMIT BUTTON */}
               <button
                 type="button"
                 onClick={() => handleSubmit('CASH')}
                 disabled={submittingMode !== null}
-                className="group relative flex items-center justify-center gap-3 px-6 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-base sm:text-lg shadow-lg shadow-emerald-700/25 hover:shadow-emerald-700/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                className="group relative flex items-center justify-center gap-2.5 px-4 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-emerald-700/25 hover:shadow-emerald-700/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
               >
                 {submittingMode === 'CASH' ? (
-                  <Loader2 className="w-6 h-6 animate-spin" />
+                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
                 ) : (
-                  <Banknote className="w-6 h-6 transition-transform group-hover:scale-110" />
+                  <Banknote className="w-5 h-5 transition-transform group-hover:scale-110 shrink-0" />
                 )}
                 <div className="text-left">
                   <span className="block leading-none">
                     {isPartialPayment && calculatedPendingBalance > 0
-                      ? `Receive ₹${safeReceivedValue.toFixed(2)} Cash`
+                      ? `Receive ${formatSplitMoney(safeReceivedValue)} Cash`
                       : 'Add as Cash'}
                   </span>
                   <span className="text-[10px] font-normal text-emerald-100 opacity-90 leading-tight">
                     {isPartialPayment && calculatedPendingBalance > 0
                       ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar)`
-                      : 'Instant physical drawer entry'}
+                      : 'Physical drawer entry'}
                   </span>
                 </div>
               </button>
@@ -1609,23 +1865,43 @@ export default function QuickSaleForm({
                 type="button"
                 onClick={() => handleSubmit('UPI')}
                 disabled={submittingMode !== null}
-                className="group relative flex items-center justify-center gap-3 px-6 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-[#00aeef] via-[#0284c7] to-[#0369a1] hover:from-cyan-400 hover:to-sky-600 text-white font-extrabold text-base sm:text-lg shadow-lg shadow-cyan-800/25 hover:shadow-cyan-800/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                className="group relative flex items-center justify-center gap-2.5 px-4 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-[#00aeef] via-[#0284c7] to-[#0369a1] hover:from-cyan-400 hover:to-sky-600 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-cyan-800/25 hover:shadow-cyan-800/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
               >
                 {submittingMode === 'UPI' ? (
-                  <Loader2 className="w-6 h-6 animate-spin" />
+                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
                 ) : (
-                  <QrCode className="w-6 h-6 transition-transform group-hover:scale-110" />
+                  <QrCode className="w-5 h-5 transition-transform group-hover:scale-110 shrink-0" />
                 )}
                 <div className="text-left">
                   <span className="block leading-none">
                     {isPartialPayment && calculatedPendingBalance > 0
-                      ? `Receive ₹${safeReceivedValue.toFixed(2)} UPI`
+                      ? `Receive ${formatSplitMoney(safeReceivedValue)} UPI`
                       : 'Add as UPI'}
                   </span>
                   <span className="text-[10px] font-normal text-cyan-100 opacity-90 leading-tight">
                     {isPartialPayment && calculatedPendingBalance > 0
                       ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar)`
-                      : 'QR Code / Soundbox payment'}
+                      : 'QR Code / Soundbox'}
+                  </span>
+                </div>
+              </button>
+
+              {/* SPLIT (CASH + UPI) MODE BUTTON */}
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setIsSplitMode(true);
+                  setTimeout(() => splitCashInputRef.current?.focus(), 40);
+                }}
+                disabled={submittingMode !== null}
+                className="group relative flex items-center justify-center gap-2.5 px-4 py-4 sm:py-5 rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-indigo-800/25 hover:shadow-indigo-800/35 transition-all duration-150 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+              >
+                <ArrowLeftRight className="w-5 h-5 transition-transform group-hover:scale-110 shrink-0" />
+                <div className="text-left">
+                  <span className="block leading-none">Split (Cash + UPI)</span>
+                  <span className="text-[10px] font-normal text-indigo-100 opacity-90 leading-tight">
+                    Divide single sale
                   </span>
                 </div>
               </button>
@@ -1719,6 +1995,8 @@ export default function QuickSaleForm({
                 const hasPending = pendingAmt > 0;
                 const isSettled = tx.paymentStatus === 'SETTLED';
                 const isFullCredit = tx.paymentStatus === 'CREDIT' || (hasPending && tx.amount === 0 && totalRcvdAmt === 0);
+                const isSplit = tx.paymentMode === 'SPLIT';
+                const txSplit = resolveTransactionSplit(tx);
                 const callHref = buildCallHref(tx.customerPhone);
                 const waHref = buildWhatsAppReminderUrl(tx);
                 const createdDate = new Date(tx.createdAt);
@@ -1755,6 +2033,19 @@ export default function QuickSaleForm({
                       {isFullCredit && !isVoid ? (
                         <span className="w-[62px] h-[22px] flex items-center justify-center px-2 py-0.5 rounded-md font-bold text-[10px] bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
                           UDHAR
+                        </span>
+                      ) : isSplit ? (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] border shrink-0 whitespace-nowrap ${
+                            isVoid
+                              ? 'bg-slate-100 text-slate-500 border-slate-200'
+                              : 'bg-indigo-100 text-indigo-800 border-indigo-300 shadow-2xs'
+                          }`}
+                        >
+                          <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                          <span>
+                            SPLIT ({formatSplitMoney(txSplit.cash)} Cash + {formatSplitMoney(txSplit.upi)} UPI)
+                          </span>
                         </span>
                       ) : (
                         <PaymentBadge3D
@@ -1855,8 +2146,8 @@ export default function QuickSaleForm({
                       {/* Action buttons: Only shown for active (non-voided) items */}
                       {!isVoid ? (
                         <div className="flex items-center gap-1">
-                          {/* Switch Payment Mode (CASH <-> UPI) — hidden when ₹0 received at sale */}
-                          {tx.amount > 0 && (
+                          {/* Switch Payment Mode (CASH <-> UPI) — hidden for full-credit and SPLIT sales */}
+                          {tx.amount > 0 && !isSplit && (
                             <button
                               type="button"
                               onClick={() => handleTogglePaymentMode(tx.id)}

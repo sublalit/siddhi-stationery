@@ -140,13 +140,18 @@ export async function POST(req: Request) {
         }
       }
 
+      const rawMinStock = formData.get('minStock');
+      const parsedMinStock =
+        rawMinStock !== null && String(rawMinStock).trim() !== ''
+          ? Number(rawMinStock)
+          : NaN;
       productData = {
         name: formData.get('name') as string,
         sku: formData.get('sku') as string,
         barcode: formData.get('barcode') as string,
         categoryId: (formData.get('categoryId') || formData.get('category')) as string,
         currentStock: Number(formData.get('currentStock')) || 0,
-        minStock: Number(formData.get('minStock')) || 5,
+        minStock: Number.isNaN(parsedMinStock) ? 5 : Math.max(0, Math.floor(parsedMinStock)),
         maxStock: Number(formData.get('maxStock')) || 500,
         sellingPrice: Number(formData.get('sellingPrice')) || 0,
         costPrice: Number(formData.get('costPrice')) || 0,
@@ -158,13 +163,17 @@ export async function POST(req: Request) {
       };
     } else {
       const body = await req.json();
+      const parsedMinStock =
+        body.minStock !== null && body.minStock !== undefined && String(body.minStock).trim() !== ''
+          ? Number(body.minStock)
+          : NaN;
       productData = {
         name: body.name,
         sku: body.sku,
         barcode: body.barcode,
         categoryId: body.categoryId || body.category,
         currentStock: Number(body.currentStock) || 0,
-        minStock: Number(body.minStock) || 5,
+        minStock: Number.isNaN(parsedMinStock) ? 5 : Math.max(0, Math.floor(parsedMinStock)),
         maxStock: Number(body.maxStock) || 500,
         sellingPrice: Number(body.sellingPrice) || 0,
         costPrice: Number(body.costPrice) || 0,

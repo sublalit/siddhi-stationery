@@ -40,8 +40,10 @@ export default function ProductTable({
           </thead>
           <tbody className="divide-y divide-slate-100">
             {products.map((p) => {
-              const stock = Number(p.currentStock) || 0;
-              const minStock = Number(p.minStock) || 5;
+              const stock = Number(p.currentStock ?? 0);
+              const rawMinStock =
+                p.minStock !== null && p.minStock !== undefined ? Number(p.minStock) : NaN;
+              const minStock = Number.isNaN(rawMinStock) ? 5 : rawMinStock;
               const sellingPrice = (Number(p.sellingPrice) || 0).toFixed(2);
               const costPrice = (Number(p.costPrice) || 0).toFixed(2);
 
@@ -50,7 +52,7 @@ export default function ProductTable({
               if (stock === 0) {
                 badgeBg = 'bg-red-500 text-white';
                 badgeLabel = 'Out of Stock';
-              } else if (stock <= minStock) {
+              } else if (minStock > 0 && stock <= minStock) {
                 badgeBg = 'bg-amber-500 text-white';
                 badgeLabel = 'Low Stock';
               }

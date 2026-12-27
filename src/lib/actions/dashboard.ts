@@ -70,6 +70,10 @@ export async function getDashboardStats(): Promise<IDashboardStats> {
       const val = (p.currentStock || 0) * (p.sellingPrice || 0);
       totalValue += val;
 
+      const rawMinStock =
+        p.minStock !== null && p.minStock !== undefined ? Number(p.minStock) : NaN;
+      const minStock = Number.isNaN(rawMinStock) ? 5 : rawMinStock;
+
       if (p.currentStock === 0) {
         outOfStockCount++;
         lowStockItems.push({
@@ -77,16 +81,16 @@ export async function getDashboardStats(): Promise<IDashboardStats> {
           name: p.name,
           sku: p.sku,
           currentStock: p.currentStock,
-          minStock: p.minStock || 5,
+          minStock,
         });
-      } else if (p.currentStock <= (p.minStock || 5)) {
+      } else if (minStock > 0 && p.currentStock <= minStock) {
         lowStockCount++;
         lowStockItems.push({
           _id: p.id,
           name: p.name,
           sku: p.sku,
           currentStock: p.currentStock,
-          minStock: p.minStock || 5,
+          minStock,
         });
       }
 

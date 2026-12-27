@@ -1,7 +1,7 @@
 export interface UdharSettlementLike {
   id: string;
   amount: number;
-  paymentMode: 'CASH' | 'UPI';
+  paymentMode: 'CASH' | 'UPI' | 'SPLIT';
   note?: string | null;
   settledByRole?: string | null;
   settledAt: string | Date;
@@ -15,11 +15,40 @@ export interface UdharTransactionLike {
   customerName?: string | null;
   customerPhone?: string | null;
   paymentStatus?: 'PAID' | 'PARTIAL' | 'CREDIT' | 'SETTLED' | string | null;
-  paymentMode: 'CASH' | 'UPI';
+  paymentMode: 'CASH' | 'UPI' | 'SPLIT';
+  cashAmount?: number | null;
+  upiAmount?: number | null;
   note?: string | null;
   isVoid?: boolean;
   createdAt: string | Date;
   settlements?: UdharSettlementLike[];
+}
+
+export function resolveTransactionSplit(tx: {
+  amount: number;
+  paymentMode: string;
+  cashAmount?: number | null;
+  upiAmount?: number | null;
+}): { cash: number; upi: number } {
+  const amt = Number(tx.amount) || 0;
+  if (tx.paymentMode === 'SPLIT') {
+    return {
+      cash: Number((Number(tx.cashAmount) || 0).toFixed(2)),
+      upi: Number((Number(tx.upiAmount) || 0).toFixed(2)),
+    };
+  }
+  if (tx.paymentMode === 'CASH') {
+    return { cash: Number(amt.toFixed(2)), upi: 0 };
+  }
+  if (tx.paymentMode === 'UPI') {
+    return { cash: 0, upi: Number(amt.toFixed(2)) };
+  }
+  return { cash: 0, upi: 0 };
+}
+
+export function formatSplitMoney(value: number): string {
+  const rounded = Number((Number(value) || 0).toFixed(2));
+  return Number.isInteger(rounded) ? `₹${rounded}` : `₹${rounded.toFixed(2)}`;
 }
 
 export function normalizeIndianMobile(raw: string): string {

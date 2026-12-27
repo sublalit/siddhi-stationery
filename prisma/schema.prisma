@@ -182,6 +182,7 @@ model PrintingRequest {
 enum PaymentMode {
   CASH
   UPI
+  SPLIT
 }
 
 enum SalePaymentStatus {
@@ -200,6 +201,8 @@ model Transaction {
   customerPhone String?
   paymentStatus SalePaymentStatus @default(PAID)
   paymentMode   PaymentMode
+  cashAmount    Float             @default(0)
+  upiAmount     Float             @default(0)
   note          String?
   isVoid        Boolean           @default(false)
   isDemo        Boolean           @default(false)

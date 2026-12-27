@@ -38,6 +38,7 @@ import {
   MessageCircle,
   Search,
   X,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 import {
@@ -62,9 +63,11 @@ import MonthYearPicker from '@/components/sales/MonthYearPicker';
 import {
   buildCallHref,
   buildWhatsAppReminderUrl,
+  formatSplitMoney,
   getSettledTotal,
   getTotalBillAmount,
   getTotalReceivedAmount,
+  resolveTransactionSplit,
   type UdharTransactionLike,
 } from '@/lib/udharHelpers';
 import ExportPeriodPicker, {
@@ -410,25 +413,22 @@ export default function DailySalesPage() {
       if (savedTx && !savedTx.isVoid) {
         const received = Number(savedTx.amount) || 0;
         const pending = Number(savedTx.pendingAmount) || 0;
-        const isCash = savedTx.paymentMode === 'CASH';
-        const isUPI = savedTx.paymentMode === 'UPI';
+        const split = resolveTransactionSplit(savedTx);
+        const cashPart = split.cash;
+        const upiPart = split.upi;
 
         setStats((prev) => {
           if (!prev) return prev;
           const alreadyExists = prev.transactions.some((t: any) => t.id === savedTx.id);
           if (alreadyExists) return prev;
 
-          const nextTotalCash = Number(
-            (prev.totalCash + (isCash && received > 0 ? received : 0)).toFixed(2)
-          );
-          const nextTotalUPI = Number(
-            (prev.totalUPI + (isUPI && received > 0 ? received : 0)).toFixed(2)
-          );
+          const nextTotalCash = Number((prev.totalCash + cashPart).toFixed(2));
+          const nextTotalUPI = Number((prev.totalUPI + upiPart).toFixed(2));
           const nextSalesCash = Number(
-            ((prev.salesCashToday ?? prev.totalCash) + (isCash && received > 0 ? received : 0)).toFixed(2)
+            ((prev.salesCashToday ?? prev.totalCash) + cashPart).toFixed(2)
           );
           const nextSalesUPI = Number(
-            ((prev.salesUpiToday ?? prev.totalUPI) + (isUPI && received > 0 ? received : 0)).toFixed(2)
+            ((prev.salesUpiToday ?? prev.totalUPI) + upiPart).toFixed(2)
           );
           const nextTotalSales = Number((prev.totalSales + received).toFixed(2));
           const nextNetCash = Number(
@@ -448,8 +448,8 @@ export default function DailySalesPage() {
             totalSales: nextTotalSales,
             netExpectedCash: nextNetCash,
             totalCount: prev.totalCount + 1,
-            cashCount: prev.cashCount + (isCash && received > 0 ? 1 : 0),
-            upiCount: prev.upiCount + (isUPI && received > 0 ? 1 : 0),
+            cashCount: prev.cashCount + (cashPart > 0 ? 1 : 0),
+            upiCount: prev.upiCount + (upiPart > 0 ? 1 : 0),
             totalPendingToday: nextPendingToday,
             pendingTodayCount: (prev.pendingTodayCount || 0) + (pending > 0 ? 1 : 0),
             allPendingTotal: Number(
@@ -1418,7 +1418,14 @@ export default function DailySalesPage() {
                       <td className="py-2.5 px-4 text-right font-mono text-emerald-700 whitespace-nowrap">
                         <div>₹{receivedVal.toFixed(2)}</div>
                         <div className="text-[10px] text-slate-400">
-                          {tx.amount > 0 ? `Sale: ₹${Number(tx.amount).toFixed(0)} ${tx.paymentMode}` : 'Full Credit'}
+                          {tx.amount > 0
+                            ? tx.paymentMode === 'SPLIT'
+                              ? (() => {
+                                  const sp = resolveTransactionSplit(tx);
+                                  return `Sale: ${formatSplitMoney(sp.cash)} Cash + ${formatSplitMoney(sp.upi)} UPI`;
+                                })()
+                              : `Sale: ₹${Number(tx.amount).toFixed(0)} ${tx.paymentMode}`
+                            : 'Full Credit'}
                           {settledLaterVal > 0 ? ` + ₹${settledLaterVal.toFixed(0)} recovered` : ''}
                         </div>
                       </td>
@@ -2130,6 +2137,8 @@ export default function DailySalesPage() {
                                       <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto bg-slate-50/60 rounded-xl border border-slate-200/80 p-2">
                                         {details.transactions.map((tx: any) => {
                                           const isCash = tx.paymentMode === 'CASH';
+                                          const isSplit = tx.paymentMode === 'SPLIT';
+                                          const txSplit = resolveTransactionSplit(tx);
                                           const isVoid = Boolean(tx.isVoid);
                                           const pendingVal = Number(tx.pendingAmount) || 0;
                                           const totalVal = Number(tx.totalAmount ?? tx.amount + pendingVal);
@@ -2149,11 +2158,13 @@ export default function DailySalesPage() {
                                             >
                                               <div className="flex items-center gap-2.5 min-w-0">
                                                 <span
-                                                  className={`px-1.5 py-0.5 rounded font-bold text-[9px] flex items-center gap-1 shrink-0 ${
+                                                  className={`px-1.5 py-0.5 rounded font-bold text-[9px] flex items-center gap-1 shrink-0 whitespace-nowrap ${
                                                     isVoid
                                                       ? 'bg-slate-100 text-slate-500 border border-slate-200'
                                                       : isFullCredit
                                                       ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                                      : isSplit
+                                                      ? 'bg-indigo-100 text-indigo-800 border border-indigo-300'
                                                       : isCash
                                                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                                       : 'bg-purple-100 text-purple-800 border border-purple-300'
@@ -2161,12 +2172,18 @@ export default function DailySalesPage() {
                                                 >
                                                   {isFullCredit && !isVoid ? (
                                                     <Clock className="w-2.5 h-2.5" />
+                                                  ) : isSplit ? (
+                                                    <ArrowLeftRight className="w-2.5 h-2.5" />
                                                   ) : isCash ? (
                                                     <Banknote className="w-2.5 h-2.5" />
                                                   ) : (
                                                     <QrCode className="w-2.5 h-2.5" />
                                                   )}
-                                                  {isFullCredit && !isVoid ? 'UDHAR' : tx.paymentMode}
+                                                  {isFullCredit && !isVoid
+                                                    ? 'UDHAR'
+                                                    : isSplit
+                                                    ? `SPLIT (${formatSplitMoney(txSplit.cash)} Cash + ${formatSplitMoney(txSplit.upi)} UPI)`
+                                                    : tx.paymentMode}
                                                 </span>
                                                 <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                                                   <span className={`font-semibold ${isVoid ? 'text-slate-500 line-through decoration-slate-400' : 'text-slate-800'}`}>

@@ -68,8 +68,11 @@ function ProductsContent() {
     sku: prod.sku,
     barcode: prod.barcode ?? null,
     sellingPrice: Number(prod.sellingPrice) || 0,
-    currentStock: Number(prod.currentStock) || 0,
-    minStock: Number(prod.minStock) || 5,
+    currentStock: Number(prod.currentStock ?? 0),
+    minStock:
+      prod.minStock !== null && prod.minStock !== undefined && !Number.isNaN(Number(prod.minStock))
+        ? Number(prod.minStock)
+        : 5,
     unit: prod.unit || 'units',
   });
 
