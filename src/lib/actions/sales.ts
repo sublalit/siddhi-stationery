@@ -8,8 +8,14 @@ import { resolveTransactionSplit } from '@/lib/udharHelpers';
 
 export type PaymentModeType = 'CASH' | 'UPI';
 export type TransactionPaymentModeType = 'CASH' | 'UPI' | 'SPLIT';
-export type SalePaymentStatusType = 'PAID' | 'PARTIAL' | 'CREDIT' | 'SETTLED';
-export type UdharFilterType = 'ALL' | 'PENDING' | 'PARTIAL' | 'SETTLED';
+export type SalePaymentStatusType =
+  | 'PAID'
+  | 'PARTIAL'
+  | 'CREDIT'
+  | 'SETTLED'
+  | 'ADVANCE_OPEN'
+  | 'ADVANCE_SETTLED';
+export type UdharFilterType = 'ALL' | 'PENDING' | 'PARTIAL' | 'SETTLED' | 'ADVANCE';
 
 export interface QuickSaleProductOption {
   id: string;
@@ -28,19 +34,31 @@ export interface QuickSaleCartItemInput {
 }
 
 export interface CreateQuickTransactionInput {
-  amount: number; // Total sale bill amount (e.g. ₹200)
+  amount: number; // Total sale bill amount (e.g. ₹200) or Advance deposit amount
   paymentMode: TransactionPaymentModeType;
   cashAmount?: number; // Required when paymentMode === 'SPLIT'
   upiAmount?: number; // Required when paymentMode === 'SPLIT'
   note?: string;
+  isAdvance?: boolean; // True when recording a Customer Advance / Deposit (no stock deducted yet)
   isPartialPayment?: boolean;
   receivedAmount?: number; // Amount actually received now (e.g. ₹120); defaults to full amount
-  customerName?: string; // Required when pending balance > 0
+  customerName?: string; // Required when pending balance > 0 or isAdvance === true
   customerPhone?: string; // Optional 10-digit Indian mobile number
   items?: QuickSaleCartItemInput[]; // Multi-product cart items (all decremented atomically)
   productId?: string | null; // Backwards-compatible single-product link
   quantity?: number; // Quantity sold when using legacy single-product fields
   performedBy?: string; // Operator label for InventoryLog
+}
+
+export interface AdjustAdvanceOrderInput {
+  advanceTransactionId: string;
+  finalBillAmount: number;
+  paymentMode: TransactionPaymentModeType; // CASH | UPI | SPLIT for collection; CASH | UPI for refund
+  cashAmount?: number;
+  upiAmount?: number;
+  note?: string;
+  items?: QuickSaleCartItemInput[];
+  performedBy?: string;
 }
 
 /**
@@ -123,8 +141,9 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
     }
 
     const totalAmount = roundMoney(rawTotal);
+    const isAdvance = Boolean(data.isAdvance);
     const hasCustomReceived =
-      Boolean(data.isPartialPayment) || data.receivedAmount !== undefined;
+      !isAdvance && (Boolean(data.isPartialPayment) || data.receivedAmount !== undefined);
 
     let receivedAmount = totalAmount;
     if (hasCustomReceived) {
@@ -196,6 +215,13 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
       };
     }
 
+    if (isAdvance && !trimmedCustomer) {
+      return {
+        success: false,
+        error: 'Customer name is required when recording an advance / deposit.',
+      };
+    }
+
     if (pendingAmount > 0 && !trimmedCustomer) {
       return {
         success: false,
@@ -203,12 +229,18 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
       };
     }
 
-    const paymentStatus: SalePaymentStatusType =
-      pendingAmount <= 0 ? 'PAID' : receivedAmount <= 0 ? 'CREDIT' : 'PARTIAL';
+    const paymentStatus: SalePaymentStatusType = isAdvance
+      ? 'ADVANCE_OPEN'
+      : pendingAmount <= 0
+        ? 'PAID'
+        : receivedAmount <= 0
+          ? 'CREDIT'
+          : 'PARTIAL';
 
-    // Normalize multi-item cart (and keep legacy single productId/quantity compatible)
-    const rawItems: QuickSaleCartItemInput[] =
-      data.items && data.items.length > 0
+    // Never deduct product stock when recording an advance deposit; stock is deducted on delivery adjustment.
+    const rawItems: QuickSaleCartItemInput[] = isAdvance
+      ? []
+      : data.items && data.items.length > 0
         ? data.items
         : data.productId?.trim()
           ? [{ productId: data.productId.trim(), quantity: Number(data.quantity ?? 1) }]
@@ -423,6 +455,312 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
 }
 
 /**
+ * Adjust / Complete an open Customer Advance / Deposit on delivery.
+ * Keeps the original advance row's cash/UPI/amount/createdAt immutable so past day-end ledgers
+ * never change; records ONLY the net delta (finalBill - advance) on today's date so revenue
+ * and Cash/UPI drawer totals are never double-counted. Deducts optional product stock atomically.
+ */
+export async function adjustAdvanceOrder(input: AdjustAdvanceOrderInput) {
+  try {
+    const rawFinalBill = Number(input.finalBillAmount);
+    if (isNaN(rawFinalBill) || rawFinalBill < 0) {
+      return { success: false, error: 'Final bill amount must be ₹0 or greater.' };
+    }
+    const finalBillAmount = roundMoney(rawFinalBill);
+
+    if (
+      input.paymentMode !== 'CASH' &&
+      input.paymentMode !== 'UPI' &&
+      input.paymentMode !== 'SPLIT'
+    ) {
+      return { success: false, error: 'Payment mode must be CASH, UPI, or SPLIT.' };
+    }
+
+    // Merge duplicate cart items if any products were selected for stock deduction on delivery
+    const mergedMap = new Map<string, number>();
+    for (const item of input.items ?? []) {
+      const pid = item.productId?.trim();
+      const qty = Number(item.quantity);
+      if (!pid) continue;
+      if (!Number.isInteger(qty) || qty < 1) {
+        return {
+          success: false,
+          error: 'Each product quantity must be a whole number of at least 1.',
+        };
+      }
+      mergedMap.set(pid, (mergedMap.get(pid) ?? 0) + qty);
+    }
+    const cartEntries = Array.from(mergedMap.entries()).map(([productId, quantity]) => ({
+      productId,
+      quantity,
+    }));
+
+    const scope = await getScopeWhere();
+
+    const { updatedAdvance, adjustmentTx, delta, stockUpdates } = await prisma.$transaction(
+      async (tx) => {
+        const original = await tx.transaction.findFirst({
+          where: { id: input.advanceTransactionId, ...scope },
+        });
+
+        if (!original) {
+          throw new Error('Advance deposit record not found.');
+        }
+        if (original.isVoid) {
+          throw new Error('Cannot adjust a voided advance deposit.');
+        }
+        if (original.paymentStatus !== 'ADVANCE_OPEN') {
+          throw new Error('This advance deposit has already been settled/completed.');
+        }
+
+        const advanceAmount = roundMoney(Number(original.amount) || 0);
+        const netDelta = roundMoney(finalBillAmount - advanceAmount);
+
+        // Validate payment mode & split for the net delta ONLY
+        let deltaMode: TransactionPaymentModeType = input.paymentMode;
+        let deltaCash = 0;
+        let deltaUpi = 0;
+
+        if (netDelta > 0) {
+          if (input.paymentMode === 'SPLIT') {
+            const parsedCash = Number(input.cashAmount);
+            const parsedUpi = Number(input.upiAmount);
+            if (isNaN(parsedCash) || isNaN(parsedUpi) || parsedCash < 0 || parsedUpi < 0) {
+              throw new Error('Cash and UPI amounts must be valid non-negative numbers.');
+            }
+            if (parsedCash <= 0 || parsedUpi <= 0) {
+              throw new Error(
+                'Both Cash and UPI amounts must be greater than ₹0 for a split payment.'
+              );
+            }
+            if (Math.abs(parsedCash + parsedUpi - netDelta) > 0.01) {
+              throw new Error(
+                `Cash (₹${roundMoney(parsedCash).toFixed(2)}) + UPI (₹${roundMoney(parsedUpi).toFixed(2)}) must equal ₹${netDelta.toFixed(2)}.`
+              );
+            }
+            deltaCash = roundMoney(parsedCash);
+            deltaUpi = roundMoney(netDelta - deltaCash);
+          } else if (input.paymentMode === 'CASH') {
+            deltaCash = netDelta;
+            deltaUpi = 0;
+          } else {
+            deltaCash = 0;
+            deltaUpi = netDelta;
+          }
+        } else if (netDelta < 0) {
+          if (input.paymentMode === 'SPLIT') {
+            throw new Error('Refunds must be paid via either Cash or UPI.');
+          }
+          const refundAmt = Math.abs(netDelta);
+          deltaMode = input.paymentMode;
+          deltaCash = input.paymentMode === 'CASH' ? -refundAmt : 0;
+          deltaUpi = input.paymentMode === 'UPI' ? -refundAmt : 0;
+        } else {
+          deltaMode = 'CASH';
+          deltaCash = 0;
+          deltaUpi = 0;
+        }
+
+        // Atomic status lock prevents double-settlement on duplicate clicks
+        const lockRes = await tx.transaction.updateMany({
+          where: {
+            id: original.id,
+            ...scope,
+            isVoid: false,
+            paymentStatus: 'ADVANCE_OPEN',
+          },
+          data: {
+            paymentStatus: 'ADVANCE_SETTLED',
+            totalAmount: finalBillAmount,
+          },
+        });
+
+        if (lockRes.count === 0) {
+          throw new Error('This advance deposit has already been settled or voided.');
+        }
+
+        const refreshedOriginal = await tx.transaction.findUnique({
+          where: { id: original.id },
+        });
+
+        // Deduct optional products atomically on delivery
+        const prepared: Array<{
+          id: string;
+          name: string;
+          sku: string;
+          sellingPrice: number;
+          minStock: number;
+          unit: string;
+          quantity: number;
+          remainingStock: number;
+        }> = [];
+
+        if (cartEntries.length > 0) {
+          const products = await tx.product.findMany({
+            where: { id: { in: cartEntries.map((c) => c.productId) }, ...scope },
+            select: {
+              id: true,
+              name: true,
+              sku: true,
+              sellingPrice: true,
+              currentStock: true,
+              minStock: true,
+              unit: true,
+            },
+          });
+          const productById = new Map(products.map((p) => [p.id, p]));
+
+          for (const entry of cartEntries) {
+            const product = productById.get(entry.productId);
+            if (!product) {
+              throw new Error('One of the selected products was not found.');
+            }
+            const dec = await tx.product.updateMany({
+              where: {
+                id: product.id,
+                ...scope,
+                currentStock: { gte: entry.quantity },
+              },
+              data: { currentStock: { decrement: entry.quantity } },
+            });
+            if (dec.count === 0) {
+              throw new Error(
+                `Insufficient stock for ${product.name} (${product.currentStock} ${product.unit} available, ${entry.quantity} requested).`
+              );
+            }
+            prepared.push({
+              id: product.id,
+              name: product.name,
+              sku: product.sku,
+              sellingPrice: Number(product.sellingPrice) || 0,
+              minStock: product.minStock,
+              unit: product.unit,
+              quantity: entry.quantity,
+              remainingStock: product.currentStock - entry.quantity,
+            });
+          }
+        }
+
+        let createdAdjustment = null;
+        if (netDelta !== 0 || prepared.length > 0) {
+          const baseLabel = input.note?.trim() || original.note?.trim() || 'Order Delivered';
+          const prefix =
+            netDelta > 0
+              ? 'Advance Adjusted'
+              : netDelta < 0
+                ? 'Advance Refund'
+                : 'Advance Completed';
+          const summaryNote = `${prefix}: ${baseLabel} (Bill ₹${finalBillAmount.toFixed(0)} − Adv ₹${advanceAmount.toFixed(0)})`;
+          const single = prepared.length === 1 ? prepared[0] : null;
+
+          createdAdjustment = await tx.transaction.create({
+            data: {
+              amount: netDelta,
+              totalAmount: finalBillAmount,
+              pendingAmount: 0,
+              customerName: original.customerName,
+              customerPhone: original.customerPhone,
+              paymentStatus: 'ADVANCE_SETTLED',
+              paymentMode: deltaMode,
+              cashAmount: deltaCash,
+              upiAmount: deltaUpi,
+              advanceRefId: original.id,
+              note: summaryNote.slice(0, 240),
+              isDemo: scope.isDemo,
+              productId: single ? single.id : null,
+              quantitySold: single ? single.quantity : null,
+              ...(prepared.length > 0
+                ? {
+                    items: {
+                      create: prepared.map((p) => ({
+                        productId: p.id,
+                        productName: p.name,
+                        sku: p.sku,
+                        quantity: p.quantity,
+                        unitPrice: p.sellingPrice,
+                        isDemo: scope.isDemo,
+                      })),
+                    },
+                  }
+                : {}),
+            },
+            include: {
+              items: true,
+              settlements: {
+                orderBy: { settledAt: 'desc' },
+              },
+            },
+          });
+
+          if (prepared.length > 0) {
+            await tx.inventoryLog.createMany({
+              data: prepared.map((p) => ({
+                productId: p.id,
+                productName: p.name,
+                sku: p.sku,
+                type: 'Stock Out',
+                quantity: p.quantity,
+                remaining: p.remainingStock,
+                unitPrice: p.sellingPrice,
+                reason: 'Advance Order Completed',
+                referenceId: createdAdjustment!.id,
+                performedBy: input.performedBy || 'Counter Staff',
+                isDemo: scope.isDemo,
+              })),
+            });
+          }
+        }
+
+        const updates = prepared.map((p) => ({
+          productId: p.id,
+          productName: p.name,
+          sku: p.sku,
+          quantitySold: p.quantity,
+          remainingStock: p.remainingStock,
+          minStock: p.minStock,
+          unit: p.unit,
+          isLowStock: p.minStock > 0 && p.remainingStock <= p.minStock,
+        }));
+
+        return {
+          updatedAdvance: refreshedOriginal,
+          adjustmentTx: createdAdjustment,
+          delta: netDelta,
+          stockUpdates: updates,
+        };
+      }
+    );
+
+    if (stockUpdates.length > 0) {
+      await syncLowStockNeedItems(
+        scope,
+        stockUpdates.map((u) => u.productId)
+      );
+    }
+
+    revalidatePath('/quick-sale');
+    revalidatePath('/daily-sales');
+    revalidatePath('/products');
+    revalidatePath('/need-list');
+    revalidatePath('/');
+
+    return {
+      success: true,
+      updatedAdvance,
+      transaction: adjustmentTx,
+      delta,
+      stockUpdates,
+    };
+  } catch (error: unknown) {
+    console.error('adjustAdvanceOrder error:', error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'Failed to adjust advance order.',
+    };
+  }
+}
+
+/**
  * Void a Quick Sale transaction (Soft Delete)
  * Marks isVoid = true so it remains visible for auditing,
  * but its amount is deducted / excluded from the daily total.
@@ -432,7 +770,7 @@ export async function voidSale(id: string, userRole?: string) {
     const scope = await getScopeWhere();
 
     const { voidedTx, restoredItems } = await prisma.$transaction(async (tx) => {
-      // Re-read settlements & cart items inside the transaction to close any race window
+      // Re-read settlements, advance link & cart items inside the transaction to close any race window
       const current = await tx.transaction.findFirst({
         where: { id, ...scope },
         select: {
@@ -440,6 +778,8 @@ export async function voidSale(id: string, userRole?: string) {
           productId: true,
           quantitySold: true,
           isVoid: true,
+          paymentStatus: true,
+          advanceRefId: true,
           items: {
             select: {
               productId: true,
@@ -461,6 +801,17 @@ export async function voidSale(id: string, userRole?: string) {
           'Cannot void a sale that already has Udhar settlement recoveries recorded.'
         );
       }
+      if (current.paymentStatus === 'ADVANCE_SETTLED' && !current.advanceRefId) {
+        const linkedAdjustment = await tx.transaction.findFirst({
+          where: { ...scope, advanceRefId: current.id, isVoid: false },
+          select: { id: true },
+        });
+        if (linkedAdjustment) {
+          throw new Error(
+            'Cannot void an advance deposit that has already been completed. Void the adjustment entry first.'
+          );
+        }
+      }
 
       // Atomic conditional UPDATE prevents duplicate clicks/requests from restoring stock twice
       const markResult = await tx.transaction.updateMany({
@@ -470,6 +821,23 @@ export async function voidSale(id: string, userRole?: string) {
 
       if (markResult.count === 0) {
         throw new Error('Transaction is already voided');
+      }
+
+      // If voiding an advance completion/refund adjustment row, reopen the original advance deposit
+      if (current.advanceRefId) {
+        const origAdvance = await tx.transaction.findFirst({
+          where: { id: current.advanceRefId, ...scope },
+          select: { id: true, amount: true, isVoid: true },
+        });
+        if (origAdvance && !origAdvance.isVoid) {
+          await tx.transaction.update({
+            where: { id: origAdvance.id },
+            data: {
+              paymentStatus: 'ADVANCE_OPEN',
+              totalAmount: origAdvance.amount,
+            },
+          });
+        }
       }
 
       const updatedTx = await tx.transaction.findUnique({
@@ -586,10 +954,17 @@ export async function togglePaymentMode(id: string, userRole?: string) {
       return { success: false, error: 'Cannot change payment mode of a voided transaction' };
     }
 
-    if (existing.amount <= 0) {
+    if (existing.amount === 0) {
       return {
         success: false,
-        error: 'Cannot change payment mode for a full credit (udhar) sale with ₹0 received yet',
+        error: 'Cannot change payment mode when ₹0 was collected.',
+      };
+    }
+
+    if (existing.amount < 0) {
+      return {
+        success: false,
+        error: 'Cannot change payment mode of an advance refund entry.',
       };
     }
 
@@ -1138,6 +1513,9 @@ export async function getRecentTransactions(
     } else if (filter === 'SETTLED') {
       where.isVoid = false;
       where.paymentStatus = 'SETTLED';
+    } else if (filter === 'ADVANCE') {
+      where.isVoid = false;
+      where.paymentStatus = { in: ['ADVANCE_OPEN', 'ADVANCE_SETTLED'] };
     }
 
     if (trimmedSearch) {
@@ -1193,6 +1571,8 @@ export async function getUdharLedgerRecords(
       where.paymentStatus = 'PARTIAL';
     } else if (filter === 'SETTLED') {
       where.paymentStatus = 'SETTLED';
+    } else if (filter === 'ADVANCE') {
+      where.paymentStatus = { in: ['ADVANCE_OPEN', 'ADVANCE_SETTLED'] };
     }
 
     if (trimmedSearch) {
@@ -1203,7 +1583,7 @@ export async function getUdharLedgerRecords(
       ];
     }
 
-    const [records, pendingAgg] = await Promise.all([
+    const [records, pendingAgg, openAdvanceAgg] = await Promise.all([
       prisma.transaction.findMany({
         where,
         include: {
@@ -1222,10 +1602,21 @@ export async function getUdharLedgerRecords(
         },
         select: { pendingAmount: true },
       }),
+      prisma.transaction.findMany({
+        where: {
+          ...scope,
+          isVoid: false,
+          paymentStatus: 'ADVANCE_OPEN',
+        },
+        select: { amount: true },
+      }),
     ]);
 
     const totalPendingAmount = roundMoney(
       pendingAgg.reduce((sum, r) => sum + (Number(r.pendingAmount) || 0), 0)
+    );
+    const openAdvanceTotal = roundMoney(
+      openAdvanceAgg.reduce((sum, r) => sum + (Number(r.amount) || 0), 0)
     );
 
     return {
@@ -1233,6 +1624,8 @@ export async function getUdharLedgerRecords(
       records,
       totalPendingAmount,
       totalPendingCount: pendingAgg.length,
+      openAdvanceTotal,
+      openAdvanceCount: openAdvanceAgg.length,
     };
   } catch (error: unknown) {
     console.error('getUdharLedgerRecords error:', error);
@@ -1243,6 +1636,8 @@ export async function getUdharLedgerRecords(
       records: [],
       totalPendingAmount: 0,
       totalPendingCount: 0,
+      openAdvanceTotal: 0,
+      openAdvanceCount: 0,
       error: message,
     };
   }
@@ -1293,9 +1688,15 @@ export async function getTodaySalesStats(userRole?: string) {
     const { start, end, normalized } = getDayBounds();
     const scope = await getScopeWhere();
 
-    // Fetch today's transactions, expenses, all outstanding receivables, today's settlements, AND today's ledger in ONE parallel wave
-    const [transactions, expenses, pendingReceivables, todaySettlements, existingLedger] =
-      await Promise.all([
+    // Fetch today's transactions, expenses, all outstanding receivables, open advances, today's settlements, AND today's ledger in ONE parallel wave
+    const [
+      transactions,
+      expenses,
+      pendingReceivables,
+      openAdvances,
+      todaySettlements,
+      existingLedger,
+    ] = await Promise.all([
         prisma.transaction.findMany({
           where: {
             ...scope,
@@ -1315,6 +1716,7 @@ export async function getTodaySalesStats(userRole?: string) {
             paymentMode: true,
             cashAmount: true,
             upiAmount: true,
+            advanceRefId: true,
             note: true,
             isVoid: true,
             createdAt: true,
@@ -1352,6 +1754,17 @@ export async function getTodaySalesStats(userRole?: string) {
           select: {
             id: true,
             pendingAmount: true,
+          },
+        }),
+        prisma.transaction.findMany({
+          where: {
+            ...scope,
+            isVoid: false,
+            paymentStatus: 'ADVANCE_OPEN',
+          },
+          select: {
+            id: true,
+            amount: true,
           },
         }),
         prisma.udharSettlement.findMany({
@@ -1406,16 +1819,16 @@ export async function getTodaySalesStats(userRole?: string) {
 
     for (const tx of transactions) {
       if (tx.isVoid) continue; // Exclude voided/soft-deleted sales from drawer totals
-      // `tx.amount` holds only the money actually received at the time of sale (never pending udhar balance).
-      if (tx.amount > 0) {
+      // `tx.amount` holds only the money actually received/refunded today (negative for advance refund deltas).
+      if (tx.amount !== 0) {
         const split = resolveTransactionSplit(tx);
-        if (split.cash > 0) {
+        if (split.cash !== 0) {
           salesCashToday += split.cash;
-          cashCount += 1;
+          if (split.cash > 0) cashCount += 1;
         }
-        if (split.upi > 0) {
+        if (split.upi !== 0) {
           salesUpiToday += split.upi;
-          upiCount += 1;
+          if (split.upi > 0) upiCount += 1;
         }
       }
       if (tx.pendingAmount > 0) {
@@ -1453,6 +1866,9 @@ export async function getTodaySalesStats(userRole?: string) {
     const allPendingTotal = roundMoney(
       pendingReceivables.reduce((sum, tx) => sum + (Number(tx.pendingAmount) || 0), 0)
     );
+    const openAdvanceTotal = roundMoney(
+      openAdvances.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0)
+    );
 
     const openingBalance = existingLedger?.openingBalance ?? 0;
     // Formula: Net Cash in Drawer = (Opening Cash + Cash Collected Today) - Total Expenses
@@ -1487,6 +1903,8 @@ export async function getTodaySalesStats(userRole?: string) {
       totalBilledToday,
       allPendingTotal,
       allPendingCount: pendingReceivables.length,
+      openAdvanceTotal,
+      openAdvanceCount: openAdvances.length,
       pendingReceivables,
       totalCount: transactions.filter((t) => !t.isVoid).length,
       cashCount,
@@ -1521,6 +1939,8 @@ export async function getTodaySalesStats(userRole?: string) {
       totalBilledToday: 0,
       allPendingTotal: 0,
       allPendingCount: 0,
+      openAdvanceTotal: 0,
+      openAdvanceCount: 0,
       pendingReceivables: [],
       totalCount: 0,
       cashCount: 0,
@@ -1675,13 +2095,13 @@ export async function checkPendingDayClosings(userRole?: string) {
           const txTime = new Date(tx.createdAt).getTime();
           if (txTime >= start.getTime() && txTime <= end.getTime()) {
             dayTxnCount++;
-            if (tx.amount > 0) {
+            if (tx.amount !== 0) {
               const split = resolveTransactionSplit(tx);
-              if (split.cash > 0) {
+              if (split.cash !== 0) {
                 daySalesCash += split.cash;
                 dayCash += split.cash;
               }
-              if (split.upi > 0) {
+              if (split.upi !== 0) {
                 daySalesUPI += split.upi;
                 dayUPI += split.upi;
               }

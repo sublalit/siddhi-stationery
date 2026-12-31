@@ -24,6 +24,7 @@ import {
   Package,
   Minus,
   AlertTriangle,
+  Wallet,
 } from 'lucide-react';
 import {
   createQuickTransaction,
@@ -41,6 +42,7 @@ import {
 } from '@/lib/actions/sales';
 import { useAuth } from '@/lib/authContext';
 import SettleUdharModal from '@/components/sales/SettleUdharModal';
+import AdjustAdvanceModal from '@/components/sales/AdjustAdvanceModal';
 import {
   buildCallHref,
   buildWhatsAppReminderUrl,
@@ -165,6 +167,7 @@ export default function QuickSaleForm({
   const [debouncedProductQuery, setDebouncedProductQuery] = useState('');
   const [showProductDropdown, setShowProductDropdown] = useState(false);
   const [isPartialPayment, setIsPartialPayment] = useState<boolean>(false);
+  const [isAdvanceMode, setIsAdvanceMode] = useState<boolean>(false);
   const [receivedNow, setReceivedNow] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
@@ -174,6 +177,7 @@ export default function QuickSaleForm({
   const [recentFilter, setRecentFilter] = useState<UdharFilterType>('ALL');
   const [recentSearch, setRecentSearch] = useState<string>('');
   const [settlingTx, setSettlingTx] = useState<UdharTransactionLike | null>(null);
+  const [adjustingAdvanceTx, setAdjustingAdvanceTx] = useState<UdharTransactionLike | null>(null);
   const [submittingMode, setSubmittingMode] = useState<TransactionPaymentModeType | null>(null);
   const [lastSuccess, setLastSuccess] = useState<{
     totalAmount: number;
@@ -183,6 +187,7 @@ export default function QuickSaleForm({
     cashAmount?: number;
     upiAmount?: number;
     customerName?: string;
+    isAdvance?: boolean;
     stockUpdates?: Array<{
       productId: string;
       productName: string;
@@ -682,7 +687,12 @@ export default function QuickSaleForm({
       return;
     }
 
-    if (insufficientCartItem) {
+    if (isAdvanceMode && !trimmedCustomer) {
+      setErrorMessage('Please enter the customer name when recording an advance deposit.');
+      return;
+    }
+
+    if (!isAdvanceMode && insufficientCartItem) {
       setErrorMessage(
         `Insufficient stock for ${insufficientCartItem.product.name} (${insufficientCartItem.product.currentStock} ${insufficientCartItem.product.unit} left, ${insufficientCartItem.quantity} in cart).`
       );
@@ -724,12 +734,13 @@ export default function QuickSaleForm({
         cashAmount: splitCashValue,
         upiAmount: splitUpiValue,
         note: note.trim() || undefined,
-        isPartialPayment,
-        receivedAmount: isPartialPayment ? finalReceived : undefined,
+        isAdvance: isAdvanceMode,
+        isPartialPayment: isAdvanceMode ? false : isPartialPayment,
+        receivedAmount: !isAdvanceMode && isPartialPayment ? finalReceived : undefined,
         customerName: trimmedCustomer || undefined,
         customerPhone: cleanedPhone || undefined,
         items:
-          cartItems.length > 0
+          !isAdvanceMode && cartItems.length > 0
             ? cartItems.map((i) => ({ productId: i.product.id, quantity: i.quantity }))
             : undefined,
         performedBy: role,
@@ -776,6 +787,7 @@ export default function QuickSaleForm({
         cashAmount: splitCashValue,
         upiAmount: splitUpiValue,
         customerName: trimmedCustomer || undefined,
+        isAdvance: isAdvanceMode,
         stockUpdates: returnedUpdates,
       });
       setAmount('');
@@ -784,6 +796,7 @@ export default function QuickSaleForm({
       setProductQuery('');
       setDebouncedProductQuery('');
       setIsPartialPayment(false);
+      setIsAdvanceMode(false);
       setReceivedNow('');
       setCustomerName('');
       setCustomerPhone('');
@@ -811,7 +824,7 @@ export default function QuickSaleForm({
 
   // Keyboard shortcut: Press Enter with shift or tab
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !isPartialPayment && !isSplitMode) {
+    if (e.key === 'Enter' && !isPartialPayment && !isSplitMode && !isAdvanceMode) {
       e.preventDefault();
       // Default Enter: If Shift is held, submit as UPI, else Cash
       if (e.shiftKey) {
@@ -936,7 +949,22 @@ export default function QuickSaleForm({
                 <CheckCircle2 className="w-5 h-5" />
               </div>
               <div className="flex-1 min-w-0">
-                {lastSuccess.pendingAmount > 0 ? (
+                {lastSuccess.isAdvance ? (
+                  <>
+                    <p className="text-sm font-bold break-words">
+                      Recorded Advance Deposit of ₹{lastSuccess.totalAmount.toFixed(2)}
+                      {lastSuccess.mode === 'SPLIT' &&
+                      lastSuccess.cashAmount !== undefined &&
+                      lastSuccess.upiAmount !== undefined
+                        ? ` (SPLIT: ${formatSplitMoney(lastSuccess.cashAmount)} Cash + ${formatSplitMoney(lastSuccess.upiAmount)} UPI)`
+                        : ` (${lastSuccess.mode})`}
+                      {lastSuccess.customerName ? ` for ${lastSuccess.customerName}` : ''}!
+                    </p>
+                    <p className="text-xs text-emerald-700">
+                      Added to drawer/UPI totals as ADVANCE_OPEN. No product stock deducted yet — adjust on delivery under the Advance filter.
+                    </p>
+                  </>
+                ) : lastSuccess.pendingAmount > 0 ? (
                   <>
                     <p className="text-sm font-bold break-words">
                       Recorded ₹{lastSuccess.totalAmount.toFixed(2)} sale — ₹{lastSuccess.receivedAmount.toFixed(2)} received
@@ -1010,7 +1038,15 @@ export default function QuickSaleForm({
           )}
 
           {/* Optional Multi-Product Cart (Auto-Deducts Stock Atomically) */}
-          <div className="space-y-2" ref={productDropdownRef}>
+          {isAdvanceMode ? (
+            <div className="p-3 rounded-xl bg-teal-50/80 border border-teal-200 text-xs text-teal-900 flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-teal-600 shrink-0" />
+              <span>
+                <strong>Advance Deposit mode:</strong> Product stock is <strong>not</strong> deducted now. Add/deduct products later using <strong>Adjust / Complete Order</strong> on delivery.
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-2" ref={productDropdownRef}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                 <Package className="w-3.5 h-3.5 text-[#00aeef]" />
@@ -1238,11 +1274,12 @@ export default function QuickSaleForm({
               </p>
             )}
           </div>
+          )}
 
           {/* Large Number Input for Amount */}
           <div className="space-y-2">
             <label className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
-              <span>Sale Amount (₹)</span>
+              <span>{isAdvanceMode ? 'Advance Amount (₹)' : 'Sale Amount (₹)'}</span>
               <span className="text-[11px] font-normal text-slate-400">
                 Shortcuts: <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border text-slate-600 font-mono text-[10px]">Enter</kbd> for Cash, <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border text-slate-600 font-mono text-[10px]">Shift+Enter</kbd> for UPI
               </span>
@@ -1327,7 +1364,11 @@ export default function QuickSaleForm({
               <input
                 ref={noteInputRef}
                 type="text"
-                placeholder="e.g. Photocopy, 2x Register Notebooks, Gel Pens..."
+                placeholder={
+                  isAdvanceMode
+                    ? 'e.g. Class 9 Book Set, Bulk Print...'
+                    : 'e.g. Photocopy, 2x Register Notebooks, Gel Pens...'
+                }
                 value={note}
                 onChange={(e) => {
                   setNote(e.target.value);
@@ -1528,37 +1569,74 @@ export default function QuickSaleForm({
           {/* Partial Payment / Credit (Udhar) Toggle & Split Panel */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPartialPayment((prev) => {
-                    const next = !prev;
-                    if (!next) {
-                      setReceivedNow('');
-                      setCustomerName('');
-                      setCustomerPhone('');
-                    }
-                    return next;
-                  });
-                  setErrorMessage(null);
-                }}
-                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                  isPartialPayment
-                    ? 'bg-amber-100 border-amber-300 text-amber-900 shadow-2xs'
-                    : 'bg-white border-slate-200 text-slate-600 hover:border-amber-300 hover:bg-amber-50/50 hover:text-amber-800'
-                }`}
-              >
-                <span
-                  className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPartialPayment((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setIsAdvanceMode(false);
+                      } else {
+                        setReceivedNow('');
+                        setCustomerName('');
+                        setCustomerPhone('');
+                      }
+                      return next;
+                    });
+                    setErrorMessage(null);
+                  }}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                     isPartialPayment
-                      ? 'bg-amber-600 border-amber-600 text-white'
-                      : 'border-slate-300 bg-white'
+                      ? 'bg-amber-100 border-amber-300 text-amber-900 shadow-2xs'
+                      : 'bg-white border-slate-200 text-slate-600 hover:border-amber-300 hover:bg-amber-50/50 hover:text-amber-800'
                   }`}
                 >
-                  {isPartialPayment && <Check className="w-2.5 h-2.5" />}
+                  <span
+                    className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                      isPartialPayment
+                        ? 'bg-amber-600 border-amber-600 text-white'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  >
+                    {isPartialPayment && <Check className="w-2.5 h-2.5" />}
+                  </span>
+                  <span>Partial Payment / Credit (Udhar)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAdvanceMode((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setIsPartialPayment(false);
+                        setReceivedNow('');
+                        setCartItems([]);
+                      } else {
+                        setCustomerName('');
+                        setCustomerPhone('');
+                      }
+                      return next;
+                    });
+                    setErrorMessage(null);
+                  }}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                    isAdvanceMode
+                      ? 'bg-teal-100 border-teal-300 text-teal-900 shadow-2xs'
+                      : 'bg-white border-slate-200 text-slate-600 hover:border-teal-300 hover:bg-teal-50/50 hover:text-teal-800'
+                  }`}
+                >
+                  <Wallet className={`w-3.5 h-3.5 ${isAdvanceMode ? 'text-teal-700' : 'text-slate-400'}`} />
+                  <span>Advance Deposit</span>
+                </button>
+              </div>
+
+              {isAdvanceMode && parsedTotalValue > 0 && (
+                <span className="text-xs font-extrabold px-2.5 py-1 rounded-lg border bg-teal-50 border-teal-200 text-teal-800">
+                  Open Advance Credit: ₹{parsedTotalValue.toFixed(2)}
                 </span>
-                <span>Partial Payment / Credit (Udhar)</span>
-              </button>
+              )}
 
               {isPartialPayment && parsedTotalValue > 0 && (
                 <span
@@ -1574,6 +1652,45 @@ export default function QuickSaleForm({
                 </span>
               )}
             </div>
+
+            {isAdvanceMode && (
+              <div className="p-4 rounded-2xl bg-teal-50/60 border border-teal-200 space-y-3 animate-in fade-in slide-in-from-top-2 duration-150">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-teal-900 block">
+                      Customer Name *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Sunita Sharma"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-teal-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
+                      disabled={submittingMode !== null}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-teal-900 block">
+                      Customer Mobile (Optional)
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="\d{10}"
+                      placeholder="10-digit mobile"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(normalizeIndianMobile(e.target.value))}
+                      className="w-full px-3 py-2 rounded-xl border border-teal-300 bg-white text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-teal-600"
+                      disabled={submittingMode !== null}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-teal-900/90 leading-relaxed">
+                  Included in today&apos;s Net Cash in Drawer / UPI Total and saved as an <strong>open advance balance</strong> (<code>ADVANCE_OPEN</code>). On delivery, adjust the final bill to collect only the remaining balance or refund any excess without double-counting revenue.
+                </p>
+              </div>
+            )}
 
             {isPartialPayment && (
               <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3 animate-in fade-in slide-in-from-top-2 duration-150">
@@ -1848,14 +1965,20 @@ export default function QuickSaleForm({
                 )}
                 <div className="text-left">
                   <span className="block leading-none">
-                    {isPartialPayment && calculatedPendingBalance > 0
-                      ? `Receive ${formatSplitMoney(safeReceivedValue)} Cash`
-                      : 'Add as Cash'}
+                    {isAdvanceMode
+                      ? parsedTotalValue > 0
+                        ? `Advance ${formatSplitMoney(parsedTotalValue)} Cash`
+                        : 'Receive Advance (Cash)'
+                      : isPartialPayment && calculatedPendingBalance > 0
+                        ? `Receive ${formatSplitMoney(safeReceivedValue)} Cash`
+                        : 'Add as Cash'}
                   </span>
                   <span className="text-[10px] font-normal text-emerald-100 opacity-90 leading-tight">
-                    {isPartialPayment && calculatedPendingBalance > 0
-                      ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar)`
-                      : 'Physical drawer entry'}
+                    {isAdvanceMode
+                      ? 'Saved as open advance'
+                      : isPartialPayment && calculatedPendingBalance > 0
+                        ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar)`
+                        : 'Physical drawer entry'}
                   </span>
                 </div>
               </button>
@@ -1874,14 +1997,20 @@ export default function QuickSaleForm({
                 )}
                 <div className="text-left">
                   <span className="block leading-none">
-                    {isPartialPayment && calculatedPendingBalance > 0
-                      ? `Receive ${formatSplitMoney(safeReceivedValue)} UPI`
-                      : 'Add as UPI'}
+                    {isAdvanceMode
+                      ? parsedTotalValue > 0
+                        ? `Advance ${formatSplitMoney(parsedTotalValue)} UPI`
+                        : 'Receive Advance (UPI)'
+                      : isPartialPayment && calculatedPendingBalance > 0
+                        ? `Receive ${formatSplitMoney(safeReceivedValue)} UPI`
+                        : 'Add as UPI'}
                   </span>
                   <span className="text-[10px] font-normal text-cyan-100 opacity-90 leading-tight">
-                    {isPartialPayment && calculatedPendingBalance > 0
-                      ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar)`
-                      : 'QR Code / Soundbox'}
+                    {isAdvanceMode
+                      ? 'Saved as open advance'
+                      : isPartialPayment && calculatedPendingBalance > 0
+                        ? `₹${calculatedPendingBalance.toFixed(2)} pending (Udhar)`
+                        : 'QR Code / Soundbox'}
                   </span>
                 </div>
               </button>
@@ -1937,6 +2066,7 @@ export default function QuickSaleForm({
                   { id: 'PENDING', label: 'Udhar / Pending' },
                   { id: 'PARTIAL', label: 'Partially Paid' },
                   { id: 'SETTLED', label: 'Settled' },
+                  { id: 'ADVANCE', label: 'Advance' },
                 ] as const
               ).map((tab) => {
                 const active = recentFilter === tab.id;
@@ -1994,6 +2124,9 @@ export default function QuickSaleForm({
                 const totalRcvdAmt = getTotalReceivedAmount(tx);
                 const hasPending = pendingAmt > 0;
                 const isSettled = tx.paymentStatus === 'SETTLED';
+                const isAdvanceOpen = tx.paymentStatus === 'ADVANCE_OPEN';
+                const isAdvanceSettled = tx.paymentStatus === 'ADVANCE_SETTLED';
+                const isAdvanceRefund = isAdvanceSettled && Number(tx.amount) < 0;
                 const isFullCredit = tx.paymentStatus === 'CREDIT' || (hasPending && tx.amount === 0 && totalRcvdAmt === 0);
                 const isSplit = tx.paymentMode === 'SPLIT';
                 const txSplit = resolveTransactionSplit(tx);
@@ -2099,6 +2232,27 @@ export default function QuickSaleForm({
                             SETTLED
                           </span>
                         )}
+                        {isAdvanceOpen && !isVoid && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-teal-100 text-teal-900 border border-teal-300">
+                            <Wallet className="w-2.5 h-2.5" />
+                            ADVANCE OPEN
+                          </span>
+                        )}
+                        {isAdvanceSettled && !isVoid && (
+                          <span
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider border ${
+                              isAdvanceRefund
+                                ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                : 'bg-cyan-100 text-cyan-900 border-cyan-200'
+                            }`}
+                          >
+                            {isAdvanceRefund
+                              ? 'ADVANCE REFUND'
+                              : tx.advanceRefId
+                                ? 'ADVANCE ADJUSTED'
+                                : 'ADVANCE SETTLED'}
+                          </span>
+                        )}
                         {isVoid && (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-red-100 text-red-600 border border-red-200">
                             VOID
@@ -2114,6 +2268,16 @@ export default function QuickSaleForm({
                     </div>
 
                     <div className="flex items-center justify-end gap-2 shrink-0">
+                      {isAdvanceOpen && !isVoid && (
+                        <button
+                          type="button"
+                          onClick={() => setAdjustingAdvanceTx(tx)}
+                          className="px-2 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          Adjust / Complete
+                        </button>
+                      )}
+
                       {hasPending && !isVoid && (
                         <button
                           type="button"
@@ -2127,18 +2291,25 @@ export default function QuickSaleForm({
                       <div className="text-right">
                         <span
                           className={`text-sm font-extrabold font-mono block leading-tight ${
-                            isVoid ? 'text-red-500' : 'text-slate-900'
+                            isVoid || isAdvanceRefund ? 'text-rose-600' : 'text-slate-900'
                           }`}
                         >
                           {isVoid
                             ? `-₹${totalBillAmt.toFixed(2)}`
-                            : hasPending || isSettled
-                              ? `₹${totalRcvdAmt.toFixed(2)} rcvd`
-                              : `₹${tx.amount.toFixed(2)}`}
+                            : isAdvanceRefund
+                              ? `-₹${Math.abs(Number(tx.amount)).toFixed(2)}`
+                              : hasPending || isSettled
+                                ? `₹${totalRcvdAmt.toFixed(2)} rcvd`
+                                : `₹${Number(tx.amount).toFixed(2)}`}
                         </span>
                         {(hasPending || isSettled) && !isVoid && (
                           <span className={`text-[10px] font-mono block ${isSettled ? 'text-emerald-700' : 'text-amber-700'}`}>
                             of ₹{totalBillAmt.toFixed(2)} bill
+                          </span>
+                        )}
+                        {isAdvanceSettled && !isVoid && tx.totalAmount != null && (
+                          <span className="text-[10px] font-mono block text-teal-700">
+                            Bill ₹{Number(tx.totalAmount).toFixed(2)}
                           </span>
                         )}
                       </div>
@@ -2226,6 +2397,25 @@ export default function QuickSaleForm({
         onSuccess={async () => {
           await loadRecent();
           onTransactionSaved?.();
+        }}
+      />
+
+      <AdjustAdvanceModal
+        isOpen={Boolean(adjustingAdvanceTx)}
+        onClose={() => setAdjustingAdvanceTx(null)}
+        record={adjustingAdvanceTx}
+        userRole={role}
+        onSuccess={async (result) => {
+          if (result?.stockUpdates && result.stockUpdates.length > 0) {
+            const byId = new Map(
+              result.stockUpdates.map((u) => [u.productId, u.remainingStock])
+            );
+            setProductOptions((prev) =>
+              prev.map((p) => (byId.has(p.id) ? { ...p, currentStock: byId.get(p.id)! } : p))
+            );
+          }
+          await loadRecent();
+          onTransactionSaved?.(result?.adjustmentTx);
         }}
       />
     </div>

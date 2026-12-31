@@ -39,6 +39,7 @@ import {
   Search,
   X,
   ArrowLeftRight,
+  Wallet,
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 import {
@@ -58,6 +59,7 @@ import RecordExpenseModal from '@/components/sales/RecordExpenseModal';
 import EditExpenseModal from '@/components/sales/EditExpenseModal';
 import BackdatedCloseModal from '@/components/sales/BackdatedCloseModal';
 import SettleUdharModal from '@/components/sales/SettleUdharModal';
+import AdjustAdvanceModal from '@/components/sales/AdjustAdvanceModal';
 import MarkShopClosedModal from '@/components/sales/MarkShopClosedModal';
 import MonthYearPicker from '@/components/sales/MonthYearPicker';
 import {
@@ -169,6 +171,8 @@ export default function DailySalesPage() {
     totalBilledToday?: number;
     allPendingTotal?: number;
     allPendingCount?: number;
+    openAdvanceTotal?: number;
+    openAdvanceCount?: number;
     pendingReceivables?: any[];
     totalCount: number;
     cashCount: number;
@@ -186,7 +190,10 @@ export default function DailySalesPage() {
   const [udharLoading, setUdharLoading] = useState(false);
   const [udharTotalPending, setUdharTotalPending] = useState(0);
   const [udharPendingCount, setUdharPendingCount] = useState(0);
+  const [udharOpenAdvanceTotal, setUdharOpenAdvanceTotal] = useState(0);
+  const [udharOpenAdvanceCount, setUdharOpenAdvanceCount] = useState(0);
   const [settlingUdharRecord, setSettlingUdharRecord] = useState<UdharTransactionLike | null>(null);
+  const [adjustingAdvanceRecord, setAdjustingAdvanceRecord] = useState<UdharTransactionLike | null>(null);
   const [isMarkClosedModalOpen, setIsMarkClosedModalOpen] = useState(false);
 
   const [history, setHistory] = useState<any[]>([]);
@@ -292,6 +299,8 @@ export default function DailySalesPage() {
           setUdharRecords(udharRes.records);
           setUdharTotalPending(udharRes.totalPendingAmount);
           setUdharPendingCount(udharRes.totalPendingCount);
+          setUdharOpenAdvanceTotal(udharRes.openAdvanceTotal);
+          setUdharOpenAdvanceCount(udharRes.openAdvanceCount);
         }
 
         hasLoadedInitialRef.current = true;
@@ -399,6 +408,8 @@ export default function DailySalesPage() {
         setUdharRecords(res.records);
         setUdharTotalPending(res.totalPendingAmount);
         setUdharPendingCount(res.totalPendingCount);
+        setUdharOpenAdvanceTotal(res.openAdvanceTotal);
+        setUdharOpenAdvanceCount(res.openAdvanceCount);
       }
     } catch (err) {
       console.error('Failed to fetch Udhar records:', err);
@@ -456,8 +467,27 @@ export default function DailySalesPage() {
               ((prev.allPendingTotal || 0) + (pending > 0 ? pending : 0)).toFixed(2)
             ),
             allPendingCount: (prev.allPendingCount || 0) + (pending > 0 ? 1 : 0),
+            openAdvanceTotal: Number(
+              (
+                (prev.openAdvanceTotal || 0) +
+                (savedTx.paymentStatus === 'ADVANCE_OPEN' ? received : 0)
+              ).toFixed(2)
+            ),
+            openAdvanceCount:
+              (prev.openAdvanceCount || 0) +
+              (savedTx.paymentStatus === 'ADVANCE_OPEN' ? 1 : 0),
           };
         });
+
+        if (savedTx.paymentStatus === 'ADVANCE_OPEN' && received > 0) {
+          setUdharOpenAdvanceTotal((prev) => Number((prev + received).toFixed(2)));
+          setUdharOpenAdvanceCount((prev) => prev + 1);
+          if ((udharFilter === 'ALL' || udharFilter === 'ADVANCE') && !udharSearch.trim()) {
+            setUdharRecords((prev) =>
+              prev.some((r) => r.id === savedTx.id) ? prev : [savedTx, ...prev]
+            );
+          }
+        }
 
         if (pending > 0) {
           setUdharTotalPending((prev) => Number((prev + pending).toFixed(2)));
@@ -992,6 +1022,17 @@ export default function DailySalesPage() {
         }}
       />
 
+      {/* Adjust / Complete Advance Modal */}
+      <AdjustAdvanceModal
+        isOpen={Boolean(adjustingAdvanceRecord)}
+        onClose={() => setAdjustingAdvanceRecord(null)}
+        record={adjustingAdvanceRecord}
+        userRole={role}
+        onSuccess={async () => {
+          await Promise.all([fetchData(), fetchUdharRecords()]);
+        }}
+      />
+
       {/* Mark Shop Closed / Holiday Modal */}
       <MarkShopClosedModal
         isOpen={isMarkClosedModalOpen}
@@ -1279,6 +1320,18 @@ export default function DailySalesPage() {
                 {udharPendingCount || stats?.allPendingCount || 0} unpaid record{(udharPendingCount || stats?.allPendingCount || 0) === 1 ? '' : 's'}
               </span>
             </div>
+
+            <div className="flex-1 sm:flex-none bg-white rounded-xl border border-teal-200 px-3 py-2 text-left sm:text-right min-w-[125px]">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-teal-700 block">
+                Open Advances
+              </span>
+              <span className="text-base font-black text-teal-900 font-mono">
+                ₹{(udharOpenAdvanceTotal || stats?.openAdvanceTotal || 0).toFixed(2)}
+              </span>
+              <span className="text-[10px] text-teal-700/80 block">
+                {udharOpenAdvanceCount || stats?.openAdvanceCount || 0} deposit{(udharOpenAdvanceCount || stats?.openAdvanceCount || 0) === 1 ? '' : 's'}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -1291,6 +1344,7 @@ export default function DailySalesPage() {
                 { id: 'PENDING', label: 'Udhar / Pending' },
                 { id: 'PARTIAL', label: 'Partially Paid' },
                 { id: 'SETTLED', label: 'Settled' },
+                { id: 'ADVANCE', label: 'Advance' },
               ] as const
             ).map((tab) => {
               const active = udharFilter === tab.id;
@@ -1363,6 +1417,9 @@ export default function DailySalesPage() {
                   const receivedVal = getTotalReceivedAmount(tx);
                   const settledLaterVal = getSettledTotal(tx);
                   const isSettled = tx.paymentStatus === 'SETTLED';
+                  const isAdvanceOpen = tx.paymentStatus === 'ADVANCE_OPEN';
+                  const isAdvanceSettled = tx.paymentStatus === 'ADVANCE_SETTLED';
+                  const isAdvanceRefund = isAdvanceSettled && Number(tx.amount) < 0;
                   const isPaidFull = tx.paymentStatus === 'PAID' && pendingVal <= 0;
                   const callHref = buildCallHref(tx.customerPhone);
                   const waHref = buildWhatsAppReminderUrl(tx);
@@ -1416,21 +1473,44 @@ export default function DailySalesPage() {
                         ₹{totalVal.toFixed(2)}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono text-emerald-700 whitespace-nowrap">
-                        <div>₹{receivedVal.toFixed(2)}</div>
+                        <div className={isAdvanceRefund ? 'text-rose-600' : undefined}>
+                          {isAdvanceRefund
+                            ? `-₹${Math.abs(Number(tx.amount)).toFixed(2)}`
+                            : `₹${receivedVal.toFixed(2)}`}
+                        </div>
                         <div className="text-[10px] text-slate-400">
-                          {tx.amount > 0
-                            ? tx.paymentMode === 'SPLIT'
-                              ? (() => {
-                                  const sp = resolveTransactionSplit(tx);
-                                  return `Sale: ${formatSplitMoney(sp.cash)} Cash + ${formatSplitMoney(sp.upi)} UPI`;
-                                })()
-                              : `Sale: ₹${Number(tx.amount).toFixed(0)} ${tx.paymentMode}`
-                            : 'Full Credit'}
+                          {isAdvanceRefund
+                            ? `Refund ${tx.paymentMode}`
+                            : tx.amount > 0
+                              ? tx.paymentMode === 'SPLIT'
+                                ? (() => {
+                                    const sp = resolveTransactionSplit(tx);
+                                    return `Sale: ${formatSplitMoney(sp.cash)} Cash + ${formatSplitMoney(sp.upi)} UPI`;
+                                  })()
+                                : `Sale: ₹${Number(tx.amount).toFixed(0)} ${tx.paymentMode}`
+                              : tx.paymentStatus === 'ADVANCE_SETTLED'
+                                ? 'Adjusted'
+                                : 'Full Credit'}
                           {settledLaterVal > 0 ? ` + ₹${settledLaterVal.toFixed(0)} recovered` : ''}
                         </div>
                       </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        {pendingVal > 0 ? (
+                        {isAdvanceOpen ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[10px] text-teal-900 bg-teal-100 border border-teal-300">
+                            <Wallet className="w-2.5 h-2.5" />
+                            Open Advance
+                          </span>
+                        ) : isAdvanceSettled ? (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md font-bold text-[10px] border ${
+                              isAdvanceRefund
+                                ? 'text-rose-800 bg-rose-50 border-rose-200'
+                                : 'text-cyan-800 bg-cyan-50 border-cyan-200'
+                            }`}
+                          >
+                            {isAdvanceRefund ? 'Refunded' : 'Advance Done'}
+                          </span>
+                        ) : pendingVal > 0 ? (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-md font-mono font-extrabold text-amber-900 bg-amber-100 border border-amber-200">
                             ₹{pendingVal.toFixed(2)}
                           </span>
@@ -1441,7 +1521,15 @@ export default function DailySalesPage() {
                         )}
                       </td>
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        {pendingVal > 0 ? (
+                        {isAdvanceOpen ? (
+                          <button
+                            type="button"
+                            onClick={() => setAdjustingAdvanceRecord(tx)}
+                            className="px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold transition-colors shadow-2xs cursor-pointer"
+                          >
+                            Adjust / Complete
+                          </button>
+                        ) : pendingVal > 0 ? (
                           <button
                             type="button"
                             onClick={() => setSettlingUdharRecord(tx)}
@@ -2144,6 +2232,9 @@ export default function DailySalesPage() {
                                           const totalVal = Number(tx.totalAmount ?? tx.amount + pendingVal);
                                           const hasPending = pendingVal > 0;
                                           const isFullCredit = tx.paymentStatus === 'CREDIT' || (hasPending && tx.amount === 0);
+                                          const isAdvOpen = tx.paymentStatus === 'ADVANCE_OPEN';
+                                          const isAdvSettled = tx.paymentStatus === 'ADVANCE_SETTLED';
+                                          const isAdvRefund = isAdvSettled && Number(tx.amount) < 0;
                                           const txTime = new Date(tx.createdAt).toLocaleTimeString('en-IN', {
                                             hour: '2-digit',
                                             minute: '2-digit',
@@ -2196,6 +2287,26 @@ export default function DailySalesPage() {
                                                       {isFullCredit ? 'CREDIT' : 'PARTIAL'} • ₹{pendingVal.toFixed(2)} DUE
                                                     </span>
                                                   )}
+                                                  {isAdvOpen && !isVoid && (
+                                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-teal-100 text-teal-900 border border-teal-300">
+                                                      ADVANCE OPEN
+                                                    </span>
+                                                  )}
+                                                  {isAdvSettled && !isVoid && (
+                                                    <span
+                                                      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider border ${
+                                                        isAdvRefund
+                                                          ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                                          : 'bg-cyan-100 text-cyan-900 border-cyan-200'
+                                                      }`}
+                                                    >
+                                                      {isAdvRefund
+                                                        ? 'ADVANCE REFUND'
+                                                        : tx.advanceRefId
+                                                          ? 'ADVANCE ADJUSTED'
+                                                          : 'ADVANCE SETTLED'}
+                                                    </span>
+                                                  )}
                                                   {isVoid && (
                                                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-red-100 text-red-600 border border-red-200">
                                                       VOID
@@ -2205,12 +2316,14 @@ export default function DailySalesPage() {
                                                 </div>
                                               </div>
                                               <div className="text-right shrink-0">
-                                                <span className={`font-extrabold text-xs font-mono block ${isVoid ? 'text-red-500' : 'text-slate-900'}`}>
+                                                <span className={`font-extrabold text-xs font-mono block ${isVoid || isAdvRefund ? 'text-rose-600' : 'text-slate-900'}`}>
                                                   {isVoid
                                                     ? `-₹${totalVal.toFixed(2)}`
-                                                    : hasPending
-                                                    ? `₹${tx.amount.toFixed(2)} rcvd`
-                                                    : `₹${tx.amount.toFixed(2)}`}
+                                                    : isAdvRefund
+                                                      ? `-₹${Math.abs(Number(tx.amount)).toFixed(2)}`
+                                                      : hasPending
+                                                        ? `₹${tx.amount.toFixed(2)} rcvd`
+                                                        : `₹${tx.amount.toFixed(2)}`}
                                                 </span>
                                                 {hasPending && !isVoid && (
                                                   <span className="text-[10px] font-mono text-amber-700 block">
