@@ -10,6 +10,10 @@ import {
 } from 'lucide-react';
 import { updateExpense } from '@/lib/actions/sales';
 import { useAuth } from '@/lib/authContext';
+import {
+  PAYMENT_SOURCE_OPTIONS,
+  type PaymentSourceType,
+} from '@/lib/paymentSourceHelpers';
 
 interface EditExpenseModalProps {
   isOpen: boolean;
@@ -18,6 +22,7 @@ interface EditExpenseModalProps {
     id: string;
     amount: number;
     reason: string;
+    paymentSource?: PaymentSourceType | string;
   } | null;
   onSuccess?: () => void;
 }
@@ -31,6 +36,7 @@ export default function EditExpenseModal({
   const { role } = useAuth();
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
+  const [paymentSource, setPaymentSource] = useState<PaymentSourceType>('DRAWER_CASH');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -41,6 +47,11 @@ export default function EditExpenseModal({
     if (expense) {
       setAmount(String(expense.amount));
       setReason(expense.reason);
+      setPaymentSource(
+        expense.paymentSource === 'OWNER_HOME_CASH' || expense.paymentSource === 'OWNER_BANK_UPI'
+          ? expense.paymentSource
+          : 'DRAWER_CASH'
+      );
       setErrorMessage(null);
       setSuccessMessage(null);
       setTimeout(() => amountRef.current?.focus(), 100);
@@ -70,7 +81,7 @@ export default function EditExpenseModal({
       setLoading(true);
       const res = await updateExpense(
         expense.id,
-        { amount: parsedAmount, reason: reason.trim() },
+        { amount: parsedAmount, reason: reason.trim(), paymentSource },
         role
       );
 
@@ -160,6 +171,23 @@ export default function EditExpenseModal({
               className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-[#00aeef] text-sm text-slate-900 focus:outline-none"
               required
             />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-600 block">
+              Paid From (Payment Source)
+            </label>
+            <select
+              value={paymentSource}
+              onChange={(e) => setPaymentSource(e.target.value as PaymentSourceType)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-[#00aeef] text-sm text-slate-900 bg-white focus:outline-none"
+            >
+              {PAYMENT_SOURCE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-2">

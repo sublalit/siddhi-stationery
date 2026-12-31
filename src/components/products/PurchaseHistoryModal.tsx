@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, RefreshCw } from 'lucide-react';
 import { getProductPurchaseHistory } from '@/lib/actions/products';
+import { getPaymentSourceMeta } from '@/lib/paymentSourceHelpers';
 
 interface PurchaseHistoryModalProps {
   isOpen: boolean;
@@ -84,19 +85,27 @@ export default function PurchaseHistoryModal({
               const remaining = Number(item.remaining) || qty;
               const supplier = (item.supplier && item.supplier.trim() !== '') ? item.supplier.trim() : (product.vendor?.name || 'General Supplier');
               const batchCode = item.batch || `B${1000 + idx}`;
+              const sourceMeta = getPaymentSourceMeta(item.paymentSource);
 
               return (
                 <div
                   key={item._id || idx}
                   className="p-4 rounded-xl bg-slate-50/70 border border-slate-200/80 space-y-2.5"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="font-bold text-slate-900 text-xs">
                       Purchase Date: {formattedDate}
                     </h4>
-                    <span className="px-2.5 py-0.5 rounded-full border border-slate-200 bg-white text-slate-600 font-medium text-[11px]">
-                      {remaining} / {qty} remaining
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full border font-bold text-[10px] ${sourceMeta.badgeClass}`}
+                      >
+                        {sourceMeta.shortLabel}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full border border-slate-200 bg-white text-slate-600 font-medium text-[11px]">
+                        {remaining} / {qty} remaining
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-slate-600">

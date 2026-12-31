@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import { recordExpense } from '@/lib/actions/sales';
 import { useAuth } from '@/lib/authContext';
+import {
+  PAYMENT_SOURCE_OPTIONS,
+  getPaymentSourceMeta,
+  type PaymentSourceType,
+} from '@/lib/paymentSourceHelpers';
 
 interface RecordExpenseModalProps {
   isOpen: boolean;
@@ -36,6 +41,7 @@ export default function RecordExpenseModal({
   const { role, email } = useAuth();
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
+  const [paymentSource, setPaymentSource] = useState<PaymentSourceType>('DRAWER_CASH');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -46,6 +52,7 @@ export default function RecordExpenseModal({
     if (isOpen) {
       setAmount('');
       setReason('');
+      setPaymentSource('DRAWER_CASH');
       setErrorMessage(null);
       setSuccessMessage(null);
       setTimeout(() => {
@@ -55,6 +62,8 @@ export default function RecordExpenseModal({
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const sourceMeta = getPaymentSourceMeta(paymentSource);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +88,7 @@ export default function RecordExpenseModal({
         {
           amount: parsedAmount,
           reason: reason.trim(),
+          paymentSource,
           userEmail: email,
         },
         role
@@ -194,6 +204,54 @@ export default function RecordExpenseModal({
             </div>
           </div>
 
+          {/* Paid From (Payment Source) */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-600 block">
+              Paid From (Payment Source)
+            </label>
+            <div className="space-y-1.5">
+              {PAYMENT_SOURCE_OPTIONS.map((opt) => {
+                const active = paymentSource === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setPaymentSource(opt.value)}
+                    className={`w-full text-left px-3 py-2 rounded-xl border text-xs transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                      active
+                        ? opt.deductsFromDrawer
+                          ? 'bg-rose-50 border-rose-400 ring-1 ring-rose-200'
+                          : 'bg-indigo-50 border-indigo-400 ring-1 ring-indigo-200'
+                        : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900">{opt.label}</div>
+                      <div className="text-[10px] text-slate-500">{opt.description}</div>
+                    </div>
+                    <span
+                      className={`mt-0.5 w-3.5 h-3.5 rounded-full border-2 shrink-0 flex items-center justify-center ${
+                        active
+                          ? opt.deductsFromDrawer
+                            ? 'border-rose-500'
+                            : 'border-indigo-500'
+                          : 'border-slate-300'
+                      }`}
+                    >
+                      {active && (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            opt.deductsFromDrawer ? 'bg-rose-500' : 'bg-indigo-500'
+                          }`}
+                        />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Footer Actions */}
           <div className="flex items-center justify-end gap-3 pt-2">
             <button
@@ -206,14 +264,24 @@ export default function RecordExpenseModal({
             <button
               type="submit"
               disabled={loading}
-              className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-extrabold text-xs shadow-md shadow-rose-600/30 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+              className={`flex items-center gap-2 px-6 py-2.5 rounded-xl text-white font-extrabold text-xs shadow-md transition-all active:scale-95 disabled:opacity-50 cursor-pointer ${
+                sourceMeta.deductsFromDrawer
+                  ? 'bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 shadow-rose-600/30'
+                  : 'bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 shadow-indigo-600/30'
+              }`}
             >
               {loading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <TrendingDown className="w-4 h-4" />
               )}
-              <span>{loading ? 'Recording...' : 'Deduct from Petty Cash'}</span>
+              <span>
+                {loading
+                  ? 'Recording...'
+                  : sourceMeta.deductsFromDrawer
+                    ? 'Deduct from Petty Cash'
+                    : 'Record Owner Payout'}
+              </span>
             </button>
           </div>
         </form>

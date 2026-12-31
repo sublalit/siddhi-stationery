@@ -4,6 +4,7 @@ import prisma from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
 import { getScopeWhere } from '@/lib/dataScope';
 import { syncLowStockNeedItems } from '@/lib/lowStockNeedSync';
+import type { PaymentSourceType } from '@/lib/paymentSourceHelpers';
 
 function formatProduct(p: any) {
   if (!p) return null;
@@ -257,51 +258,91 @@ export async function recordPurchase(
   quantity: number,
   costPrice: number,
   supplier?: string,
-  userRole?: string
+  userRole?: string,
+  paymentSource: PaymentSourceType = 'DRAWER_CASH',
+  userEmail?: string
 ) {
   if (userRole === 'STAFF' || userRole === 'Staff') {
     throw new Error('403 Unauthorized: Staff role cannot record inventory purchases.');
   }
+  const safeSource: PaymentSourceType =
+    paymentSource === 'OWNER_HOME_CASH' || paymentSource === 'OWNER_BANK_UPI'
+      ? paymentSource
+      : 'DRAWER_CASH';
+
   try {
     const scope = await getScopeWhere();
     const batchCode = `B${Date.now()}`;
     const supplierName = supplier && supplier.trim() !== '' ? supplier.trim() : 'General Supplier';
+    const qty = Number(quantity);
+    if (isNaN(qty) || qty <= 0) {
+      throw new Error('Quantity must be greater than 0');
+    }
 
-    const product = await prisma.product.findFirst({ where: { id: productId, ...scope } });
-    if (!product) throw new Error('Product not found');
+    let userId: string | null = null;
+    if (userEmail) {
+      const user = await prisma.user.findUnique({ where: { email: userEmail }, select: { id: true } });
+      if (user) userId = user.id;
+    }
 
-    const updatedProduct = await prisma.product.update({
-      where: { id: productId },
-      data: {
-        currentStock: { increment: Number(quantity) },
-        costPrice: costPrice > 0 ? Number(costPrice) : product.costPrice,
-      },
-      include: {
-        category: true,
-        vendor: true,
-      },
-    });
+    const updatedProduct = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.findFirst({ where: { id: productId, ...scope } });
+      if (!product) throw new Error('Product not found');
 
-    await prisma.inventoryLog.create({
-      data: {
-        productId: product.id,
-        productName: product.name,
-        sku: product.sku,
-        type: 'Stock In',
-        quantity: Number(quantity),
-        remaining: updatedProduct.currentStock,
-        unitPrice: Number(costPrice) || product.costPrice,
-        supplier: supplierName,
-        batch: batchCode,
-        reason: 'Purchase Intake',
-        performedBy: 'Admin User',
-        isDemo: scope.isDemo,
-      },
+      const unitCost = Number(costPrice) > 0 ? Number(costPrice) : product.costPrice;
+      const purchaseTotal = Number((qty * unitCost).toFixed(2));
+
+      const nextProduct = await tx.product.update({
+        where: { id: productId },
+        data: {
+          currentStock: { increment: qty },
+          costPrice: Number(costPrice) > 0 ? Number(costPrice) : product.costPrice,
+        },
+        include: {
+          category: true,
+          vendor: true,
+        },
+      });
+
+      const invLog = await tx.inventoryLog.create({
+        data: {
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          type: 'Stock In',
+          quantity: qty,
+          remaining: nextProduct.currentStock,
+          unitPrice: unitCost,
+          supplier: supplierName,
+          batch: batchCode,
+          reason: 'Purchase Intake',
+          paymentSource: safeSource,
+          performedBy: userRole || 'Admin User',
+          isDemo: scope.isDemo,
+        },
+      });
+
+      // Mirror purchase payout into Expense so EOD drawer math & Owner Capital tracking stay single-source-of-truth:
+      // DRAWER_CASH deducts from Galla; OWNER_HOME_CASH / OWNER_BANK_UPI track under Owner Capital (never touching drawer).
+      if (purchaseTotal > 0) {
+        await tx.expense.create({
+          data: {
+            amount: purchaseTotal,
+            reason: `Purchase: ${product.name} × ${qty} (${supplierName}) [Ref:${invLog.batch}]`,
+            paymentSource: safeSource,
+            userId,
+            isDemo: scope.isDemo,
+          },
+        });
+      }
+
+      return nextProduct;
     });
 
     await syncLowStockNeedItems(scope, [updatedProduct.id]);
 
     revalidatePath('/products');
+    revalidatePath('/daily-sales');
     revalidatePath('/need-list');
     revalidatePath('/');
     return formatProduct(updatedProduct);

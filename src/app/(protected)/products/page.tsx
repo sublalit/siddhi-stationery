@@ -17,6 +17,7 @@ import ProductCard from '@/components/products/ProductCard';
 import ProductTable from '@/components/products/ProductTable';
 import AddProductModal from '@/components/products/AddProductModal';
 import RecordPurchaseModal from '@/components/products/RecordPurchaseModal';
+import type { PaymentSourceType } from '@/lib/paymentSourceHelpers';
 import ViewProductModal from '@/components/products/ViewProductModal';
 import PurchaseHistoryModal from '@/components/products/PurchaseHistoryModal';
 import PriceHistoryModal from '@/components/products/PriceHistoryModal';
@@ -33,7 +34,7 @@ import {
 } from '@/lib/actions/products';
 
 function ProductsContent() {
-  const { role, isStaff } = useAuth();
+  const { role, isStaff, email } = useAuth();
   const searchParams = useSearchParams();
   const initialStockParam = searchParams.get('stockStatus') || 'all';
   const initialSearchParam = searchParams.get('search') || '';
@@ -138,9 +139,10 @@ function ProductsContent() {
     productId: string,
     quantity: number,
     costPrice: number,
-    supplier?: string
+    supplier?: string,
+    paymentSource: PaymentSourceType = 'DRAWER_CASH'
   ) => {
-    await recordPurchase(productId, quantity, costPrice, supplier, role);
+    await recordPurchase(productId, quantity, costPrice, supplier, role, paymentSource, email);
     await fetchProductData();
   };
 

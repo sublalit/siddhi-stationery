@@ -72,6 +72,7 @@ import {
   resolveTransactionSplit,
   type UdharTransactionLike,
 } from '@/lib/udharHelpers';
+import { getPaymentSourceMeta, isOwnerFundedSource } from '@/lib/paymentSourceHelpers';
 import ExportPeriodPicker, {
   getExportPeriodDisplayLabel,
   type ExportPeriodOptionValue,
@@ -165,6 +166,13 @@ export default function DailySalesPage() {
     todaySettlements?: any[];
     totalSales: number;
     totalExpenses: number;
+    drawerExpenseCount?: number;
+    ownerFundsToday?: number;
+    ownerFundsTodayCount?: number;
+    ownerHomeCashToday?: number;
+    ownerBankUpiToday?: number;
+    ownerCapitalTotal?: number;
+    ownerCapitalCount?: number;
     netExpectedCash: number;
     totalPendingToday?: number;
     pendingTodayCount?: number;
@@ -575,6 +583,7 @@ export default function DailySalesPage() {
           totalCash: stats.totalCash,
           totalUPI: stats.totalUPI,
           totalExpenses: stats.totalExpenses,
+          totalOwnerFunds: stats.ownerFundsToday || 0,
           netExpectedCash: stats.netExpectedCash,
           totalReceivables: stats.totalPendingToday || 0,
           isManualEntry: false,
@@ -622,6 +631,7 @@ export default function DailySalesPage() {
           totalCash: parsedCash,
           totalUPI: parsedUPI,
           totalExpenses: stats?.totalExpenses || 0,
+          totalOwnerFunds: stats?.ownerFundsToday || 0,
           netExpectedCash: (openBal + parsedCash) - (stats?.totalExpenses || 0),
           totalReceivables: stats?.totalPendingToday || 0,
           isManualEntry: true,
@@ -1187,7 +1197,7 @@ export default function DailySalesPage() {
             -₹{stats ? stats.totalExpenses.toFixed(2) : '0.00'}
           </div>
           <div className="mt-2 text-[10px] text-rose-600/80 border-t border-rose-100 pt-1.5 flex items-center justify-between">
-            <span>{stats?.expenses?.length || 0} Vouchers</span>
+            <span>{stats?.drawerExpenseCount ?? stats?.expenses?.filter((e: any) => !isOwnerFundedSource(e.paymentSource)).length ?? 0} Galla Vouchers</span>
             <button
               onClick={() => setIsExpenseModalOpen(true)}
               className="font-bold text-rose-700 hover:underline"
@@ -1259,6 +1269,40 @@ export default function DailySalesPage() {
               <span className="text-amber-600 font-bold">Open</span>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Paid from Home / Owner Funds & Cumulative Owner Capital Invested (Excluded from Shop Drawer) */}
+      <div className="w-full min-w-0 bg-indigo-50/60 rounded-2xl border border-indigo-200 shadow-sm p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-indigo-100 border border-indigo-200 text-indigo-700 flex items-center justify-center shrink-0">
+            <Wallet className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs sm:text-sm font-extrabold text-indigo-950">
+                Paid from Home / Owner Funds: ₹{(stats?.ownerFundsToday || 0).toFixed(2)}
+              </span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-indigo-700 shrink-0">
+                Not Deducted from Galla
+              </span>
+            </div>
+            <p className="text-[11px] text-indigo-900/80 mt-0.5 break-words">
+              Today: Home Cash <strong>₹{(stats?.ownerHomeCashToday || 0).toFixed(2)}</strong> • Owner Bank / Personal UPI <strong>₹{(stats?.ownerBankUpiToday || 0).toFixed(2)}</strong> ({stats?.ownerFundsTodayCount || 0} voucher{(stats?.ownerFundsTodayCount || 0) === 1 ? '' : 's'})
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-indigo-200 px-3.5 py-2 text-left sm:text-right shrink-0">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 block">
+            Cumulative Owner Capital Invested
+          </span>
+          <span className="text-base font-black text-indigo-950 font-mono">
+            ₹{(stats?.ownerCapitalTotal || 0).toFixed(2)}
+          </span>
+          <span className="text-[10px] text-indigo-700/80 block">
+            {stats?.ownerCapitalCount || 0} personal / bank payout{(stats?.ownerCapitalCount || 0) === 1 ? '' : 's'}
+          </span>
         </div>
       </div>
 
@@ -1797,7 +1841,7 @@ export default function DailySalesPage() {
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
                 <Receipt className="w-5 h-5 text-rose-600 shrink-0" />
-                <span>Today's Petty Cash Vouchers ({stats?.expenses?.length || 0})</span>
+                <span>Today&apos;s Expenses &amp; Purchase Payouts ({stats?.expenses?.length || 0})</span>
               </h2>
               {stats?.isClosed ? (
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
@@ -1812,14 +1856,19 @@ export default function DailySalesPage() {
               )}
             </div>
             <p className="text-xs text-slate-500 mt-0.5 break-words">
-              Cash outflows deducted from the drawer today. Vouchers become permanently locked once Day-End Close is executed.
+              Only <strong>Shop Drawer (Galla Cash)</strong> payouts deduct from Net Cash in Drawer. Personal Home / Bank payouts are tracked separately under Owner Funds.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <div className="text-xs font-black text-rose-600 bg-rose-50 px-3 py-1.5 rounded-xl border border-rose-200">
-              Total Outflow: -₹{stats ? stats.totalExpenses.toFixed(2) : '0.00'}
+              Galla Outflow: -₹{stats ? stats.totalExpenses.toFixed(2) : '0.00'}
             </div>
+            {(stats?.ownerFundsToday || 0) > 0 && (
+              <div className="text-xs font-black text-indigo-700 bg-indigo-50 px-3 py-1.5 rounded-xl border border-indigo-200">
+                Owner Funds: ₹{(stats?.ownerFundsToday || 0).toFixed(2)}
+              </div>
+            )}
             {!stats?.isClosed && (
               <button
                 onClick={() => setIsExpenseModalOpen(true)}
@@ -1843,6 +1892,7 @@ export default function DailySalesPage() {
               <thead>
                 <tr className="bg-slate-50/70 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 font-bold">
                   <th className="py-3 px-6">Reason / Note</th>
+                  <th className="py-3 px-4">Paid From</th>
                   <th className="py-3 px-4">Amount</th>
                   <th className="py-3 px-4">Recorded By</th>
                   <th className="py-3 px-4">Time</th>
@@ -1850,14 +1900,34 @@ export default function DailySalesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {stats.expenses.map((exp) => (
+                {stats.expenses.map((exp) => {
+                  const sourceMeta = getPaymentSourceMeta(exp.paymentSource);
+                  const isOwnerPaid = isOwnerFundedSource(exp.paymentSource);
+                  return (
                   <tr key={exp.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3.5 px-6 font-bold text-slate-900 flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-                      <span>{exp.reason}</span>
+                    <td className="py-3.5 px-6 font-bold text-slate-900">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isOwnerPaid ? 'bg-indigo-500' : 'bg-rose-500'
+                          }`}
+                        />
+                        <span>{exp.reason}</span>
+                      </div>
                     </td>
-                    <td className="py-3.5 px-4 font-black text-rose-600 text-sm">
-                      -₹{exp.amount.toFixed(2)}
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full border font-bold text-[10px] ${sourceMeta.badgeClass}`}
+                      >
+                        {sourceMeta.shortLabel}
+                      </span>
+                    </td>
+                    <td
+                      className={`py-3.5 px-4 font-black text-sm whitespace-nowrap ${
+                        isOwnerPaid ? 'text-indigo-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {isOwnerPaid ? `₹${exp.amount.toFixed(2)}` : `-₹${exp.amount.toFixed(2)}`}
                     </td>
                     <td className="py-3.5 px-4 text-slate-600">
                       <span className="inline-flex items-center gap-1">
@@ -1902,7 +1972,8 @@ export default function DailySalesPage() {
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -2357,6 +2428,8 @@ export default function DailySalesPage() {
                                     ) : (
                                       <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto bg-slate-50/60 rounded-xl border border-slate-200/80 p-2">
                                         {details.expenses.map((exp: any) => {
+                                          const sourceMeta = getPaymentSourceMeta(exp.paymentSource);
+                                          const isOwnerPaid = isOwnerFundedSource(exp.paymentSource);
                                           const expTime = new Date(exp.createdAt).toLocaleTimeString('en-IN', {
                                             hour: '2-digit',
                                             minute: '2-digit',
@@ -2365,12 +2438,23 @@ export default function DailySalesPage() {
                                           return (
                                             <div
                                               key={exp.id}
-                                              className="py-2.5 px-3 flex items-center justify-between text-xs hover:bg-white rounded-lg transition-colors"
+                                              className="py-2.5 px-3 flex items-center justify-between gap-2 text-xs hover:bg-white rounded-lg transition-colors"
                                             >
-                                              <div className="flex items-center gap-2">
-                                                <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
-                                                <div>
-                                                  <span className="font-semibold text-slate-800">{exp.reason}</span>
+                                              <div className="flex items-center gap-2 min-w-0">
+                                                <span
+                                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                                    isOwnerPaid ? 'bg-indigo-500' : 'bg-rose-500'
+                                                  }`}
+                                                />
+                                                <div className="min-w-0">
+                                                  <div className="flex flex-wrap items-center gap-1.5">
+                                                    <span className="font-semibold text-slate-800">{exp.reason}</span>
+                                                    <span
+                                                      className={`px-1.5 py-0.5 rounded-full border font-bold text-[9px] whitespace-nowrap ${sourceMeta.badgeClass}`}
+                                                    >
+                                                      {sourceMeta.shortLabel}
+                                                    </span>
+                                                  </div>
                                                   <div className="text-[10px] text-slate-400 flex items-center gap-1">
                                                     <span>{exp.addedBy?.name || 'Manager / Admin'}</span>
                                                     <span>•</span>
@@ -2378,8 +2462,12 @@ export default function DailySalesPage() {
                                                   </div>
                                                 </div>
                                               </div>
-                                              <span className="font-black text-rose-600 text-xs font-mono">
-                                                -₹{exp.amount.toFixed(2)}
+                                              <span
+                                                className={`font-black text-xs font-mono shrink-0 ${
+                                                  isOwnerPaid ? 'text-indigo-700' : 'text-rose-600'
+                                                }`}
+                                              >
+                                                {isOwnerPaid ? `₹${exp.amount.toFixed(2)}` : `-₹${exp.amount.toFixed(2)}`}
                                               </span>
                                             </div>
                                           );

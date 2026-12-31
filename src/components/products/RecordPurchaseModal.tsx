@@ -1,14 +1,25 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { X } from 'lucide-react';
+import { X, Wallet } from 'lucide-react';
+import {
+  PAYMENT_SOURCE_OPTIONS,
+  getPaymentSourceMeta,
+  type PaymentSourceType,
+} from '@/lib/paymentSourceHelpers';
 
 interface RecordPurchaseModalProps {
   isOpen: boolean;
   onClose: () => void;
   product?: any;
   products?: any[];
-  onSave: (productId: string, quantity: number, costPrice: number, supplier?: string) => Promise<void>;
+  onSave: (
+    productId: string,
+    quantity: number,
+    costPrice: number,
+    supplier?: string,
+    paymentSource?: PaymentSourceType
+  ) => Promise<void>;
 }
 
 export default function RecordPurchaseModal({
@@ -22,6 +33,7 @@ export default function RecordPurchaseModal({
   const [quantity, setQuantity] = useState('1');
   const [costPrice, setCostPrice] = useState('0');
   const [supplier, setSupplier] = useState('');
+  const [paymentSource, setPaymentSource] = useState<PaymentSourceType>('DRAWER_CASH');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -32,9 +44,16 @@ export default function RecordPurchaseModal({
       setSelectedProductId(products[0]._id || '');
       setCostPrice(products[0].costPrice ? String(products[0].costPrice) : '0');
     }
+    if (isOpen) {
+      setQuantity('1');
+      setPaymentSource('DRAWER_CASH');
+    }
   }, [product, products, isOpen]);
 
   if (!isOpen) return null;
+
+  const purchaseTotal = Math.max(0, (Number(quantity) || 0) * (Number(costPrice) || 0));
+  const selectedSourceMeta = getPaymentSourceMeta(paymentSource);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,7 +62,7 @@ export default function RecordPurchaseModal({
 
     try {
       setLoading(true);
-      await onSave(targetId, Number(quantity), Number(costPrice), supplier);
+      await onSave(targetId, Number(quantity), Number(costPrice), supplier, paymentSource);
       onClose();
     } catch (err) {
       console.error(err);
@@ -132,6 +151,53 @@ export default function RecordPurchaseModal({
                 placeholder="Enter supplier name"
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/50 focus:outline-none focus:border-[#00aeef]"
               />
+            </div>
+
+            {/* Paid From (Payment Source) */}
+            <div className="space-y-1.5 pt-1">
+              <label className="flex items-center justify-between font-semibold text-slate-800">
+                <span className="flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5 text-[#00aeef]" />
+                  <span>Paid From (Payment Source)</span>
+                </span>
+                <span className="font-mono font-extrabold text-slate-900">
+                  Total: ₹{purchaseTotal.toFixed(2)}
+                </span>
+              </label>
+              <div className="space-y-1.5">
+                {PAYMENT_SOURCE_OPTIONS.map((opt) => {
+                  const active = paymentSource === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setPaymentSource(opt.value)}
+                      className={`w-full text-left px-3 py-2 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                        active
+                          ? 'bg-cyan-50 border-[#00aeef] ring-1 ring-cyan-200'
+                          : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 text-[11px]">{opt.label}</div>
+                        <div className="text-[10px] text-slate-500">{opt.description}</div>
+                      </div>
+                      <span
+                        className={`mt-0.5 w-3.5 h-3.5 rounded-full border-2 shrink-0 flex items-center justify-center ${
+                          active ? 'border-[#00aeef]' : 'border-slate-300'
+                        }`}
+                      >
+                        {active && <span className="w-1.5 h-1.5 rounded-full bg-[#00aeef]" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-slate-500">
+                {selectedSourceMeta.deductsFromDrawer
+                  ? `₹${purchaseTotal.toFixed(2)} will be deducted from today's Shop Drawer (Galla Cash).`
+                  : `Drawer cash stays untouched. ₹${purchaseTotal.toFixed(2)} is tracked under Paid from Home / Owner Funds.`}
+              </p>
             </div>
           </form>
         </div>

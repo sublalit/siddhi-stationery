@@ -6,6 +6,7 @@ export interface DailyLedgerExportRecord {
   totalUPI: number;
   totalSales: number;
   totalExpenses?: number | null;
+  totalOwnerFunds?: number | null;
   netExpectedCash?: number | null;
   isManualEntry?: boolean;
   isShopClosed?: boolean;
@@ -17,6 +18,7 @@ export interface DailyLedgerExportRecord {
 export interface MonthlyLedgerTotals {
   cashSales: number;
   expenses: number;
+  ownerFunds: number;
   upi: number;
   revenue: number;
 }
@@ -25,7 +27,8 @@ export const DAY_END_EXPORT_HEADERS = [
   'Closing Date',
   'Opening Float (INR)',
   'Cash Sales (INR)',
-  'Total Expenses (INR)',
+  'Galla Expenses (INR)',
+  'Owner Funds (INR)',
   'Net Cash in Drawer (INR)',
   'UPI Total (INR)',
   'Total Revenue (INR)',
@@ -34,7 +37,7 @@ export const DAY_END_EXPORT_HEADERS = [
   'Recorded At',
 ] as const;
 
-const CURRENCY_COL_INDICES = [1, 2, 3, 4, 5, 6] as const;
+const CURRENCY_COL_INDICES = [1, 2, 3, 4, 5, 6, 7] as const;
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
@@ -47,15 +50,17 @@ export function computeMonthlyLedgerTotals(
     (acc, record) => ({
       cashSales: acc.cashSales + (Number(record.totalCash) || 0),
       expenses: acc.expenses + (Number(record.totalExpenses ?? 0) || 0),
+      ownerFunds: acc.ownerFunds + (Number(record.totalOwnerFunds ?? 0) || 0),
       upi: acc.upi + (Number(record.totalUPI) || 0),
       revenue: acc.revenue + (Number(record.totalSales) || 0),
     }),
-    { cashSales: 0, expenses: 0, upi: 0, revenue: 0 }
+    { cashSales: 0, expenses: 0, ownerFunds: 0, upi: 0, revenue: 0 }
   );
 
   return {
     cashSales: round2(sums.cashSales),
     expenses: round2(sums.expenses),
+    ownerFunds: round2(sums.ownerFunds),
     upi: round2(sums.upi),
     revenue: round2(sums.revenue),
   };
@@ -89,6 +94,7 @@ function prepareChronologicalRows(records: DailyLedgerExportRecord[]) {
     const openingFloat = round2(Number(record.openingBalance ?? 0) || 0);
     const cashSales = isShopClosed ? 0 : round2(Number(record.totalCash) || 0);
     const totalExpenses = isShopClosed ? 0 : round2(Number(record.totalExpenses ?? 0) || 0);
+    const totalOwnerFunds = isShopClosed ? 0 : round2(Number(record.totalOwnerFunds ?? 0) || 0);
     const netCashInDrawer = isShopClosed
       ? openingFloat
       : round2(
@@ -112,6 +118,7 @@ function prepareChronologicalRows(records: DailyLedgerExportRecord[]) {
       openingFloat,
       cashSales,
       totalExpenses,
+      totalOwnerFunds,
       netCashInDrawer,
       upiTotal,
       totalRevenue,
@@ -153,6 +160,7 @@ export async function exportDayEndHistoryToExcel(params: {
       r.openingFloat,
       r.cashSales,
       r.totalExpenses,
+      r.totalOwnerFunds,
       r.netCashInDrawer,
       r.upiTotal,
       r.totalRevenue,
@@ -165,6 +173,7 @@ export async function exportDayEndHistoryToExcel(params: {
       null,
       totals.cashSales,
       totals.expenses,
+      totals.ownerFunds,
       null,
       totals.upi,
       totals.revenue,
@@ -194,6 +203,7 @@ export async function exportDayEndHistoryToExcel(params: {
     { wch: 20 },
     { wch: 18 },
     { wch: 20 },
+    { wch: 18 },
     { wch: 24 },
     { wch: 17 },
     { wch: 20 },
@@ -262,6 +272,7 @@ export async function exportDayEndHistoryToPdf(params: {
     formatInrAmount(r.openingFloat),
     formatInrAmount(r.cashSales),
     formatInrAmount(r.totalExpenses),
+    formatInrAmount(r.totalOwnerFunds),
     formatInrAmount(r.netCashInDrawer),
     formatInrAmount(r.upiTotal),
     formatInrAmount(r.totalRevenue),
@@ -275,6 +286,7 @@ export async function exportDayEndHistoryToPdf(params: {
     '-',
     formatInrAmount(totals.cashSales),
     formatInrAmount(totals.expenses),
+    formatInrAmount(totals.ownerFunds),
     '-',
     formatInrAmount(totals.upi),
     formatInrAmount(totals.revenue),
@@ -316,23 +328,24 @@ export async function exportDayEndHistoryToPdf(params: {
       fillColor: [248, 250, 252],
     },
     columnStyles: {
-      0: { cellWidth: 26, halign: 'left' },
-      1: { cellWidth: 27, halign: 'right' },
-      2: { cellWidth: 26, halign: 'right' },
-      3: { cellWidth: 28, halign: 'right' },
-      4: { cellWidth: 32, halign: 'right' },
-      5: { cellWidth: 25, halign: 'right' },
-      6: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
-      7: { cellWidth: 28, halign: 'left' },
-      8: { cellWidth: 27, halign: 'center' },
-      9: { cellWidth: 22, halign: 'right' },
+      0: { cellWidth: 23, halign: 'left' },
+      1: { cellWidth: 24, halign: 'right' },
+      2: { cellWidth: 23, halign: 'right' },
+      3: { cellWidth: 25, halign: 'right' },
+      4: { cellWidth: 23, halign: 'right' },
+      5: { cellWidth: 28, halign: 'right' },
+      6: { cellWidth: 22, halign: 'right' },
+      7: { cellWidth: 25, halign: 'right', fontStyle: 'bold' },
+      8: { cellWidth: 28, halign: 'left' },
+      9: { cellWidth: 24, halign: 'center' },
+      10: { cellWidth: 24, halign: 'right' },
     },
     didParseCell: (hookData) => {
       const colIndex = hookData.column.index;
       if (hookData.section === 'head' || hookData.section === 'foot') {
-        if ((colIndex >= 1 && colIndex <= 6) || colIndex === 9) {
+        if ((colIndex >= 1 && colIndex <= 7) || colIndex === 10) {
           hookData.cell.styles.halign = 'right';
-        } else if (colIndex === 8) {
+        } else if (colIndex === 9) {
           hookData.cell.styles.halign = 'center';
         } else {
           hookData.cell.styles.halign = 'left';
@@ -373,6 +386,7 @@ export interface MonthlySummaryRow {
   openingFloat: number;
   cashSales: number;
   totalExpenses: number;
+  totalOwnerFunds: number;
   netCashInDrawer: number;
   upiTotal: number;
   totalRevenue: number;
@@ -385,6 +399,7 @@ export interface AnnualSummaryTotals {
   openingFloat: number;
   cashSales: number;
   totalExpenses: number;
+  totalOwnerFunds: number;
   netCashInDrawer: number;
   upiTotal: number;
   totalRevenue: number;
@@ -427,7 +442,8 @@ export const ANNUAL_SUMMARY_HEADERS = [
   'Month',
   'Opening Float (INR)',
   'Cash Sales (INR)',
-  'Total Expenses (INR)',
+  'Galla Expenses (INR)',
+  'Owner Funds (INR)',
   'Net Cash in Drawer (INR)',
   'UPI Total (INR)',
   'Total Revenue (INR)',
@@ -502,6 +518,7 @@ export function computeMonthlySummary(
         openingFloat: 0,
         cashSales: 0,
         totalExpenses: 0,
+        totalOwnerFunds: 0,
         netCashInDrawer: 0,
         upiTotal: 0,
         totalRevenue: 0,
@@ -522,6 +539,7 @@ export function computeMonthlySummary(
     const openingFloat = Number(record.openingBalance ?? 0) || 0;
     const cashSales = isShopClosed ? 0 : Number(record.totalCash) || 0;
     const totalExpenses = isShopClosed ? 0 : Number(record.totalExpenses ?? 0) || 0;
+    const totalOwnerFunds = isShopClosed ? 0 : Number(record.totalOwnerFunds ?? 0) || 0;
     const netCashInDrawer = isShopClosed
       ? openingFloat
       : record.netExpectedCash !== undefined && record.netExpectedCash !== null
@@ -533,6 +551,7 @@ export function computeMonthlySummary(
     bucket.openingFloat += openingFloat;
     bucket.cashSales += cashSales;
     bucket.totalExpenses += totalExpenses;
+    bucket.totalOwnerFunds += totalOwnerFunds;
     bucket.netCashInDrawer += netCashInDrawer;
     bucket.upiTotal += upiTotal;
     bucket.totalRevenue += totalRevenue;
@@ -551,6 +570,7 @@ export function computeMonthlySummary(
       openingFloat: round2(b.openingFloat),
       cashSales: round2(b.cashSales),
       totalExpenses: round2(b.totalExpenses),
+      totalOwnerFunds: round2(b.totalOwnerFunds),
       netCashInDrawer: round2(b.netCashInDrawer),
       upiTotal: round2(b.upiTotal),
       totalRevenue: round2(b.totalRevenue),
@@ -562,6 +582,7 @@ export function computeMonthlySummary(
       openingFloat: acc.openingFloat + m.openingFloat,
       cashSales: acc.cashSales + m.cashSales,
       totalExpenses: acc.totalExpenses + m.totalExpenses,
+      totalOwnerFunds: acc.totalOwnerFunds + m.totalOwnerFunds,
       netCashInDrawer: acc.netCashInDrawer + m.netCashInDrawer,
       upiTotal: acc.upiTotal + m.upiTotal,
       totalRevenue: acc.totalRevenue + m.totalRevenue,
@@ -573,6 +594,7 @@ export function computeMonthlySummary(
       openingFloat: 0,
       cashSales: 0,
       totalExpenses: 0,
+      totalOwnerFunds: 0,
       netCashInDrawer: 0,
       upiTotal: 0,
       totalRevenue: 0,
@@ -586,6 +608,7 @@ export function computeMonthlySummary(
     openingFloat: round2(rawTotals.openingFloat),
     cashSales: round2(rawTotals.cashSales),
     totalExpenses: round2(rawTotals.totalExpenses),
+    totalOwnerFunds: round2(rawTotals.totalOwnerFunds),
     netCashInDrawer: round2(rawTotals.netCashInDrawer),
     upiTotal: round2(rawTotals.upiTotal),
     totalRevenue: round2(rawTotals.totalRevenue),
@@ -624,6 +647,7 @@ export async function exportDayEndAnnualHistoryToExcel(params: {
       m.openingFloat,
       m.cashSales,
       m.totalExpenses,
+      m.totalOwnerFunds,
       m.netCashInDrawer,
       m.upiTotal,
       m.totalRevenue,
@@ -634,6 +658,7 @@ export async function exportDayEndAnnualHistoryToExcel(params: {
       grandTotal.openingFloat,
       grandTotal.cashSales,
       grandTotal.totalExpenses,
+      grandTotal.totalOwnerFunds,
       grandTotal.netCashInDrawer,
       grandTotal.upiTotal,
       grandTotal.totalRevenue,
@@ -644,14 +669,14 @@ export async function exportDayEndAnnualHistoryToExcel(params: {
   const summarySheet = XLSX.utils.aoa_to_sheet(summarySheetData);
   const summaryDataStartRow = 4; // 0-indexed row right after header
   for (let rowIdx = summaryDataStartRow; rowIdx < summarySheetData.length; rowIdx++) {
-    for (let colIdx = 1; colIdx <= 6; colIdx++) {
+    for (let colIdx = 1; colIdx <= 7; colIdx++) {
       const addr = XLSX.utils.encode_cell({ r: rowIdx, c: colIdx });
       const cell = summarySheet[addr];
       if (cell && cell.t === 'n') {
         cell.z = '#,##0.00';
       }
     }
-    const countAddr = XLSX.utils.encode_cell({ r: rowIdx, c: 7 });
+    const countAddr = XLSX.utils.encode_cell({ r: rowIdx, c: 8 });
     const countCell = summarySheet[countAddr];
     if (countCell && countCell.t === 'n') {
       countCell.z = '#,##0';
@@ -662,6 +687,7 @@ export async function exportDayEndAnnualHistoryToExcel(params: {
     { wch: 20 },
     { wch: 18 },
     { wch: 20 },
+    { wch: 18 },
     { wch: 24 },
     { wch: 17 },
     { wch: 20 },
@@ -675,6 +701,7 @@ export async function exportDayEndAnnualHistoryToExcel(params: {
       r.openingFloat,
       r.cashSales,
       r.totalExpenses,
+      r.totalOwnerFunds,
       r.netCashInDrawer,
       r.upiTotal,
       r.totalRevenue,
@@ -687,6 +714,7 @@ export async function exportDayEndAnnualHistoryToExcel(params: {
       grandTotal.openingFloat,
       grandTotal.cashSales,
       grandTotal.totalExpenses,
+      grandTotal.totalOwnerFunds,
       grandTotal.netCashInDrawer,
       grandTotal.upiTotal,
       grandTotal.totalRevenue,
@@ -711,6 +739,7 @@ export async function exportDayEndAnnualHistoryToExcel(params: {
     { wch: 20 },
     { wch: 18 },
     { wch: 20 },
+    { wch: 18 },
     { wch: 24 },
     { wch: 17 },
     { wch: 20 },
@@ -824,6 +853,7 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
     formatInrAmount(m.openingFloat),
     formatInrAmount(m.cashSales),
     formatInrAmount(m.totalExpenses),
+    formatInrAmount(m.totalOwnerFunds),
     formatInrAmount(m.netCashInDrawer),
     formatInrAmount(m.upiTotal),
     formatInrAmount(m.totalRevenue),
@@ -835,6 +865,7 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
     formatInrAmount(grandTotal.openingFloat),
     formatInrAmount(grandTotal.cashSales),
     formatInrAmount(grandTotal.totalExpenses),
+    formatInrAmount(grandTotal.totalOwnerFunds),
     formatInrAmount(grandTotal.netCashInDrawer),
     formatInrAmount(grandTotal.upiTotal),
     formatInrAmount(grandTotal.totalRevenue),
@@ -873,21 +904,22 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
       fillColor: [248, 250, 252],
     },
     columnStyles: {
-      0: { cellWidth: 42, halign: 'left', fontStyle: 'bold' },
-      1: { cellWidth: 33, halign: 'right' },
-      2: { cellWidth: 32, halign: 'right' },
-      3: { cellWidth: 33, halign: 'right' },
-      4: { cellWidth: 38, halign: 'right' },
-      5: { cellWidth: 31, halign: 'right' },
-      6: { cellWidth: 35, halign: 'right', fontStyle: 'bold' },
-      7: { cellWidth: 25, halign: 'center' },
+      0: { cellWidth: 37, halign: 'left', fontStyle: 'bold' },
+      1: { cellWidth: 29, halign: 'right' },
+      2: { cellWidth: 28, halign: 'right' },
+      3: { cellWidth: 29, halign: 'right' },
+      4: { cellWidth: 28, halign: 'right' },
+      5: { cellWidth: 34, halign: 'right' },
+      6: { cellWidth: 28, halign: 'right' },
+      7: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
+      8: { cellWidth: 24, halign: 'center' },
     },
     didParseCell: (hookData) => {
       const colIndex = hookData.column.index;
       if (hookData.section === 'head' || hookData.section === 'foot') {
-        if (colIndex >= 1 && colIndex <= 6) {
+        if (colIndex >= 1 && colIndex <= 7) {
           hookData.cell.styles.halign = 'right';
-        } else if (colIndex === 7) {
+        } else if (colIndex === 8) {
           hookData.cell.styles.halign = 'center';
         } else {
           hookData.cell.styles.halign = 'left';
@@ -939,6 +971,7 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
       formatInrAmount(r.openingFloat),
       formatInrAmount(r.cashSales),
       formatInrAmount(r.totalExpenses),
+      formatInrAmount(r.totalOwnerFunds),
       formatInrAmount(r.netCashInDrawer),
       formatInrAmount(r.upiTotal),
       formatInrAmount(r.totalRevenue),
@@ -952,6 +985,7 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
       formatInrAmount(grandTotal.openingFloat),
       formatInrAmount(grandTotal.cashSales),
       formatInrAmount(grandTotal.totalExpenses),
+      formatInrAmount(grandTotal.totalOwnerFunds),
       formatInrAmount(grandTotal.netCashInDrawer),
       formatInrAmount(grandTotal.upiTotal),
       formatInrAmount(grandTotal.totalRevenue),
@@ -971,8 +1005,8 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
       theme: 'grid',
       styles: {
         font: 'helvetica',
-        fontSize: 7.8,
-        cellPadding: 2.3,
+        fontSize: 7.5,
+        cellPadding: 2.1,
         textColor: [51, 65, 85],
         lineColor: [226, 232, 240],
         lineWidth: 0.2,
@@ -982,35 +1016,36 @@ export async function exportDayEndAnnualHistoryToPdf(params: {
         fillColor: [15, 23, 42],
         textColor: [255, 255, 255],
         fontStyle: 'bold',
-        fontSize: 7.8,
+        fontSize: 7.5,
       },
       footStyles: {
         fillColor: [241, 245, 249],
         textColor: [15, 23, 42],
         fontStyle: 'bold',
-        fontSize: 8.2,
+        fontSize: 7.8,
       },
       alternateRowStyles: {
         fillColor: [248, 250, 252],
       },
       columnStyles: {
-        0: { cellWidth: 26, halign: 'left' },
-        1: { cellWidth: 27, halign: 'right' },
-        2: { cellWidth: 26, halign: 'right' },
-        3: { cellWidth: 28, halign: 'right' },
-        4: { cellWidth: 32, halign: 'right' },
-        5: { cellWidth: 25, halign: 'right' },
-        6: { cellWidth: 28, halign: 'right', fontStyle: 'bold' },
-        7: { cellWidth: 28, halign: 'left' },
-        8: { cellWidth: 27, halign: 'center' },
-        9: { cellWidth: 22, halign: 'right' },
+        0: { cellWidth: 23, halign: 'left' },
+        1: { cellWidth: 24, halign: 'right' },
+        2: { cellWidth: 23, halign: 'right' },
+        3: { cellWidth: 25, halign: 'right' },
+        4: { cellWidth: 23, halign: 'right' },
+        5: { cellWidth: 28, halign: 'right' },
+        6: { cellWidth: 22, halign: 'right' },
+        7: { cellWidth: 25, halign: 'right', fontStyle: 'bold' },
+        8: { cellWidth: 28, halign: 'left' },
+        9: { cellWidth: 24, halign: 'center' },
+        10: { cellWidth: 24, halign: 'right' },
       },
       didParseCell: (hookData) => {
         const colIndex = hookData.column.index;
         if (hookData.section === 'head' || hookData.section === 'foot') {
-          if ((colIndex >= 1 && colIndex <= 6) || colIndex === 9) {
+          if ((colIndex >= 1 && colIndex <= 7) || colIndex === 10) {
             hookData.cell.styles.halign = 'right';
-          } else if (colIndex === 8) {
+          } else if (colIndex === 9) {
             hookData.cell.styles.halign = 'center';
           } else {
             hookData.cell.styles.halign = 'left';

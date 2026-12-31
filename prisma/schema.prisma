@@ -137,25 +137,32 @@ model InvoiceItem {
   lineTotal       Float
 }
 
+enum PaymentSource {
+  DRAWER_CASH
+  OWNER_HOME_CASH
+  OWNER_BANK_UPI
+}
+
 model InventoryLog {
-  id          String   @id @default(cuid())
-  productId   String
-  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
-  productName String
-  sku         String
-  type        String
-  quantity    Int
-  remaining   Int?
-  unitPrice   Float?
-  supplier    String?  @default("General Supplier")
-  batch       String?
-  reason      String
-  referenceId String?
-  performedBy String   @default("Admin User")
-  isDemo      Boolean  @default(false)
-  timestamp   DateTime @default(now())
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id            String        @id @default(cuid())
+  productId     String
+  product       Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productName   String
+  sku           String
+  type          String
+  quantity      Int
+  remaining     Int?
+  unitPrice     Float?
+  supplier      String?       @default("General Supplier")
+  batch         String?
+  reason        String
+  referenceId   String?
+  paymentSource PaymentSource @default(DRAWER_CASH)
+  performedBy   String        @default("Admin User")
+  isDemo        Boolean       @default(false)
+  timestamp     DateTime      @default(now())
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
 
   @@index([isDemo])
 }
@@ -266,6 +273,7 @@ model DailyLedger {
   totalUPI         Float
   totalSales       Float
   totalExpenses    Float    @default(0)
+  totalOwnerFunds  Float    @default(0)
   netExpectedCash  Float    @default(0)
   totalReceivables Float    @default(0)
   isManualEntry    Boolean  @default(false)
@@ -279,15 +287,17 @@ model DailyLedger {
 }
 
 model Expense {
-  id        String   @id @default(cuid())
-  amount    Float
-  reason    String
-  userId    String?
-  addedBy   User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
-  isDemo    Boolean  @default(false)
-  createdAt DateTime @default(now())
+  id            String        @id @default(cuid())
+  amount        Float
+  reason        String
+  paymentSource PaymentSource @default(DRAWER_CASH)
+  userId        String?
+  addedBy       User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  isDemo        Boolean       @default(false)
+  createdAt     DateTime      @default(now())
 
   @@index([isDemo, createdAt])
+  @@index([isDemo, paymentSource])
 }
 
 model QuickNotePreset {

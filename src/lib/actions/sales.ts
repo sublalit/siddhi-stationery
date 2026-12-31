@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { getScopeWhere } from '@/lib/dataScope';
 import { syncLowStockNeedItems } from '@/lib/lowStockNeedSync';
 import { resolveTransactionSplit } from '@/lib/udharHelpers';
+import { isOwnerFundedSource, type PaymentSourceType } from '@/lib/paymentSourceHelpers';
 
 export type PaymentModeType = 'CASH' | 'UPI';
 export type TransactionPaymentModeType = 'CASH' | 'UPI' | 'SPLIT';
@@ -104,6 +105,7 @@ export interface CloseDayEndInput {
   totalUPI: number;
   openingBalance?: number;
   totalExpenses?: number;
+  totalOwnerFunds?: number;
   netExpectedCash?: number;
   totalReceivables?: number;
   isManualEntry?: boolean;
@@ -118,6 +120,7 @@ function roundMoney(value: number): number {
 export interface RecordExpenseInput {
   amount: number;
   reason: string;
+  paymentSource?: PaymentSourceType;
   userEmail?: string;
 }
 
@@ -1183,10 +1186,15 @@ export async function recordExpense(data: RecordExpenseInput, userRole?: string)
     }
 
     const scope = await getScopeWhere();
+    const safeSource: PaymentSourceType =
+      data.paymentSource === 'OWNER_HOME_CASH' || data.paymentSource === 'OWNER_BANK_UPI'
+        ? data.paymentSource
+        : 'DRAWER_CASH';
     const expense = await prisma.expense.create({
       data: {
         amount,
         reason: data.reason.trim(),
+        paymentSource: safeSource,
         userId,
         isDemo: scope.isDemo,
       },
@@ -1216,7 +1224,7 @@ export async function recordExpense(data: RecordExpenseInput, userRole?: string)
  */
 export async function updateExpense(
   id: string,
-  data: { amount: number; reason: string },
+  data: { amount: number; reason: string; paymentSource?: PaymentSourceType },
   userRole?: string
 ) {
   if (userRole === 'STAFF' || userRole === 'Staff') {
@@ -1257,11 +1265,19 @@ export async function updateExpense(
       };
     }
 
+    const safeSource: PaymentSourceType =
+      data.paymentSource === 'OWNER_HOME_CASH' || data.paymentSource === 'OWNER_BANK_UPI'
+        ? data.paymentSource
+        : data.paymentSource === 'DRAWER_CASH'
+          ? 'DRAWER_CASH'
+          : (existing.paymentSource as PaymentSourceType);
+
     const updated = await prisma.expense.update({
       where: { id },
       data: {
         amount,
         reason: data.reason.trim(),
+        paymentSource: safeSource,
       },
     });
 
@@ -1688,7 +1704,7 @@ export async function getTodaySalesStats(userRole?: string) {
     const { start, end, normalized } = getDayBounds();
     const scope = await getScopeWhere();
 
-    // Fetch today's transactions, expenses, all outstanding receivables, open advances, today's settlements, AND today's ledger in ONE parallel wave
+    // Fetch today's transactions, expenses, all outstanding receivables, open advances, today's settlements, today's ledger, AND cumulative Owner Capital in ONE parallel wave
     const [
       transactions,
       expenses,
@@ -1696,6 +1712,7 @@ export async function getTodaySalesStats(userRole?: string) {
       openAdvances,
       todaySettlements,
       existingLedger,
+      ownerCapitalAgg,
     ] = await Promise.all([
         prisma.transaction.findMany({
           where: {
@@ -1736,6 +1753,7 @@ export async function getTodaySalesStats(userRole?: string) {
             id: true,
             amount: true,
             reason: true,
+            paymentSource: true,
             createdAt: true,
             addedBy: {
               select: { name: true, email: true, role: true },
@@ -1799,6 +1817,7 @@ export async function getTodaySalesStats(userRole?: string) {
             totalUPI: true,
             totalSales: true,
             totalExpenses: true,
+            totalOwnerFunds: true,
             netExpectedCash: true,
             totalReceivables: true,
             isManualEntry: true,
@@ -1807,6 +1826,16 @@ export async function getTodaySalesStats(userRole?: string) {
             closedByRole: true,
             createdAt: true,
           },
+        }),
+        prisma.expense.aggregate({
+          where: {
+            ...scope,
+            paymentSource: {
+              in: ['OWNER_HOME_CASH', 'OWNER_BANK_UPI'],
+            },
+          },
+          _sum: { amount: true },
+          _count: { _all: true },
         }),
       ]);
 
@@ -1844,9 +1873,24 @@ export async function getTodaySalesStats(userRole?: string) {
       else if (st.paymentMode === 'UPI') settledUpiToday += st.amount;
     }
 
+    // Strictly separate Shop Drawer (Galla Cash) payouts from Owner / Home funds.
+    // ONLY DRAWER_CASH deducts from today's Total Expenses and Net Cash in Drawer.
     let totalExpenses = 0;
+    let ownerFundsToday = 0;
+    let ownerHomeCashToday = 0;
+    let ownerBankUpiToday = 0;
+    let drawerExpenseCount = 0;
+    let ownerFundsTodayCount = 0;
     for (const exp of expenses) {
-      totalExpenses += exp.amount;
+      if (isOwnerFundedSource(exp.paymentSource)) {
+        ownerFundsToday += exp.amount;
+        ownerFundsTodayCount += 1;
+        if (exp.paymentSource === 'OWNER_HOME_CASH') ownerHomeCashToday += exp.amount;
+        else if (exp.paymentSource === 'OWNER_BANK_UPI') ownerBankUpiToday += exp.amount;
+      } else {
+        totalExpenses += exp.amount;
+        drawerExpenseCount += 1;
+      }
     }
 
     salesCashToday = roundMoney(salesCashToday);
@@ -1861,6 +1905,11 @@ export async function getTodaySalesStats(userRole?: string) {
     // `totalSales` strictly represents collected NEW sales revenue today (never double-counting old Udhar recoveries).
     const totalSales = roundMoney(salesCashToday + salesUpiToday);
     totalExpenses = roundMoney(totalExpenses);
+    ownerFundsToday = roundMoney(ownerFundsToday);
+    ownerHomeCashToday = roundMoney(ownerHomeCashToday);
+    ownerBankUpiToday = roundMoney(ownerBankUpiToday);
+    const ownerCapitalTotal = roundMoney(Number(ownerCapitalAgg._sum.amount) || 0);
+    const ownerCapitalCount = ownerCapitalAgg._count._all;
     totalPendingToday = roundMoney(totalPendingToday);
     const totalBilledToday = roundMoney(totalSales + totalPendingToday);
     const allPendingTotal = roundMoney(
@@ -1897,6 +1946,13 @@ export async function getTodaySalesStats(userRole?: string) {
       todaySettlements,
       totalSales,
       totalExpenses,
+      drawerExpenseCount,
+      ownerFundsToday,
+      ownerFundsTodayCount,
+      ownerHomeCashToday,
+      ownerBankUpiToday,
+      ownerCapitalTotal,
+      ownerCapitalCount,
       netExpectedCash,
       totalPendingToday,
       pendingTodayCount,
@@ -1933,6 +1989,13 @@ export async function getTodaySalesStats(userRole?: string) {
       todaySettlements: [],
       totalSales: 0,
       totalExpenses: 0,
+      drawerExpenseCount: 0,
+      ownerFundsToday: 0,
+      ownerFundsTodayCount: 0,
+      ownerHomeCashToday: 0,
+      ownerBankUpiToday: 0,
+      ownerCapitalTotal: 0,
+      ownerCapitalCount: 0,
       netExpectedCash: 0,
       totalPendingToday: 0,
       pendingTodayCount: 0,
@@ -2003,6 +2066,7 @@ export async function checkPendingDayClosings(userRole?: string) {
         select: {
           id: true,
           amount: true,
+          paymentSource: true,
           createdAt: true,
         },
         orderBy: { createdAt: 'desc' },
@@ -2124,7 +2188,11 @@ export async function checkPendingDayClosings(userRole?: string) {
         let dayExpenses = 0;
         for (const exp of pastExpenses) {
           const expTime = new Date(exp.createdAt).getTime();
-          if (expTime >= start.getTime() && expTime <= end.getTime()) {
+          if (
+            expTime >= start.getTime() &&
+            expTime <= end.getTime() &&
+            !isOwnerFundedSource(exp.paymentSource)
+          ) {
             dayExpenses += exp.amount;
           }
         }
@@ -2204,7 +2272,16 @@ export async function closeBackdatedDay(
     });
 
     const totalExpenses = Number(
-      dayExpenses.reduce((sum, e) => sum + e.amount, 0).toFixed(2)
+      dayExpenses
+        .filter((e) => !isOwnerFundedSource(e.paymentSource))
+        .reduce((sum, e) => sum + e.amount, 0)
+        .toFixed(2)
+    );
+    const totalOwnerFunds = Number(
+      dayExpenses
+        .filter((e) => isOwnerFundedSource(e.paymentSource))
+        .reduce((sum, e) => sum + e.amount, 0)
+        .toFixed(2)
     );
 
     // If cash / UPI not provided, calculate from transactions
@@ -2271,6 +2348,7 @@ export async function closeBackdatedDay(
           totalUPI,
           totalSales,
           totalExpenses,
+          totalOwnerFunds,
           netExpectedCash,
           totalReceivables,
           isManualEntry: Boolean(data.isManualEntry),
@@ -2288,6 +2366,7 @@ export async function closeBackdatedDay(
           totalUPI,
           totalSales,
           totalExpenses,
+          totalOwnerFunds,
           netExpectedCash,
           totalReceivables,
           isManualEntry: Boolean(data.isManualEntry),
@@ -2349,6 +2428,7 @@ export async function getDailyLedgerHistory(
         totalUPI: true,
         totalSales: true,
         totalExpenses: true,
+        totalOwnerFunds: true,
         netExpectedCash: true,
         totalReceivables: true,
         isManualEntry: true,
@@ -2468,15 +2548,31 @@ export async function closeDayEndLedger(data: CloseDayEndInput, userRole?: strin
       ? Number(data.openingBalance)
       : (existing?.openingBalance ?? 0);
 
-    // Calculate totalExpenses from today's expenses if not provided
+    // Calculate totalExpenses (ONLY DRAWER_CASH) & totalOwnerFunds (OWNER_HOME_CASH / OWNER_BANK_UPI)
     let totalExpenses = Number(data.totalExpenses);
-    if (isNaN(totalExpenses) || totalExpenses < 0) {
+    let totalOwnerFunds = Number(data.totalOwnerFunds);
+    if (
+      isNaN(totalExpenses) ||
+      totalExpenses < 0 ||
+      isNaN(totalOwnerFunds) ||
+      totalOwnerFunds < 0
+    ) {
       const dayExpenses = await prisma.expense.findMany({
         where: { ...scope, createdAt: { gte: start, lte: end } },
       });
-      totalExpenses = dayExpenses.reduce((acc, curr) => acc + curr.amount, 0);
+      if (isNaN(totalExpenses) || totalExpenses < 0) {
+        totalExpenses = dayExpenses
+          .filter((e) => !isOwnerFundedSource(e.paymentSource))
+          .reduce((acc, curr) => acc + curr.amount, 0);
+      }
+      if (isNaN(totalOwnerFunds) || totalOwnerFunds < 0) {
+        totalOwnerFunds = dayExpenses
+          .filter((e) => isOwnerFundedSource(e.paymentSource))
+          .reduce((acc, curr) => acc + curr.amount, 0);
+      }
     }
     totalExpenses = Number(totalExpenses.toFixed(2));
+    totalOwnerFunds = Number(totalOwnerFunds.toFixed(2));
 
     // Formula: Net Cash in Drawer = (Opening Cash + Received Cash Sales) - Total Expenses
     const netExpectedCash = roundMoney(openingBalance + totalCash - totalExpenses);
@@ -2502,6 +2598,7 @@ export async function closeDayEndLedger(data: CloseDayEndInput, userRole?: strin
           totalUPI,
           totalSales,
           totalExpenses,
+          totalOwnerFunds,
           netExpectedCash,
           totalReceivables,
           isManualEntry,
@@ -2519,6 +2616,7 @@ export async function closeDayEndLedger(data: CloseDayEndInput, userRole?: strin
           totalUPI,
           totalSales,
           totalExpenses,
+          totalOwnerFunds,
           netExpectedCash,
           totalReceivables,
           isManualEntry,
