@@ -72,6 +72,8 @@ model Product {
   barcode          String?
   categoryId       String
   category         Category       @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  subCategory      String?
+  tags             String[]       @default([])
   vendorId         String?
   vendor           Vendor?        @relation(fields: [vendorId], references: [id], onDelete: SetNull)
   currentStock     Int            @default(0)
@@ -80,6 +82,9 @@ model Product {
   sellingPrice     Float
   costPrice        Float
   unit             String         @default("units")
+  unitType         String         @default("piece")
+  unitsPerPack     Int            @default(1)
+  isService        Boolean        @default(false)
   rackLocation     String?        @default("A1-B1-S1")
   imageUrl         String?
   description      String?
@@ -97,6 +102,8 @@ model Product {
 
   @@unique([sku, isDemo])
   @@index([isDemo])
+  @@index([isDemo, categoryId, subCategory])
+  @@index([isDemo, isService])
 }
 
 model Invoice {

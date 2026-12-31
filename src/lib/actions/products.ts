@@ -34,11 +34,36 @@ async function assertInScope(
   }
 }
 
+function parseTagsInput(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return Array.from(
+      new Set(
+        raw
+          .map((t) => String(t).trim())
+          .filter(Boolean)
+      )
+    );
+  }
+  if (typeof raw === 'string') {
+    return Array.from(
+      new Set(
+        raw
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    );
+  }
+  return [];
+}
+
 export async function getProducts(
   search?: string,
   categoryId?: string,
   stockStatus?: string,
-  vendorId?: string
+  vendorId?: string,
+  subCategory?: string,
+  tag?: string
 ) {
   try {
     const scope = await getScopeWhere();
@@ -53,6 +78,8 @@ export async function getProducts(
         { name: { contains: q, mode: 'insensitive' } },
         { sku: { contains: q, mode: 'insensitive' } },
         { barcode: { contains: q, mode: 'insensitive' } },
+        { subCategory: { contains: q, mode: 'insensitive' } },
+        { tags: { has: q } },
       ];
     }
 
@@ -60,14 +87,31 @@ export async function getProducts(
       where.categoryId = categoryId;
     }
 
+    if (subCategory && subCategory !== 'all') {
+      where.subCategory = subCategory;
+    }
+
+    if (tag && tag !== 'all') {
+      where.tags = { has: tag };
+    }
+
     if (vendorId && vendorId !== 'all') {
       where.vendorId = vendorId;
     }
 
     if (stockStatus && stockStatus !== 'all') {
-      if (stockStatus === 'in-stock') where.currentStock = { gt: 5 };
-      else if (stockStatus === 'low-stock') where.currentStock = { lte: 5 };
-      else if (stockStatus === 'out-of-stock') where.currentStock = 0;
+      if (stockStatus === 'services') {
+        where.isService = true;
+      } else if (stockStatus === 'in-stock') {
+        where.isService = false;
+        where.currentStock = { gt: 5 };
+      } else if (stockStatus === 'low-stock') {
+        where.isService = false;
+        where.currentStock = { lte: 5 };
+      } else if (stockStatus === 'out-of-stock') {
+        where.isService = false;
+        where.currentStock = 0;
+      }
     }
 
     const products = await prisma.product.findMany({
@@ -104,25 +148,39 @@ export async function createProduct(data: any, userRole?: string) {
         ? Number(rawMinStock)
         : NaN;
 
+    const isService = Boolean(data.isService);
+    const rawUnitsPerPack = Number(data.unitsPerPack);
+    const unitsPerPack =
+      !isNaN(rawUnitsPerPack) && rawUnitsPerPack >= 1 ? Math.floor(rawUnitsPerPack) : 1;
+
     const newProduct = await prisma.product.create({
       data: {
         name: data.name,
         sku: data.sku,
         barcode: generatedBarcode,
         categoryId: data.category,
-        currentStock: Number(data.currentStock) || 0,
-        minStock: Number.isNaN(parsedMinStock) ? 5 : Math.max(0, Math.floor(parsedMinStock)),
+        subCategory: data.subCategory?.trim() || null,
+        tags: parseTagsInput(data.tags),
+        currentStock: isService ? 0 : Number(data.currentStock) || 0,
+        minStock: isService
+          ? 0
+          : Number.isNaN(parsedMinStock)
+            ? 5
+            : Math.max(0, Math.floor(parsedMinStock)),
         maxStock: Number(data.maxStock) || 500,
         sellingPrice: Number(data.sellingPrice) || 0,
-        costPrice: Number(data.costPrice) || 0,
-        unit: data.unit || 'units',
-        rackLocation: data.rackLocation || 'A1-B1-S1',
+        costPrice: isService ? Number(data.costPrice) || 0 : Number(data.costPrice) || 0,
+        unit: data.unit || data.unitType || 'piece',
+        unitType: data.unitType || 'piece',
+        unitsPerPack,
+        isService,
+        rackLocation: data.rackLocation || (isService ? 'COUNTER' : 'A1-B1-S1'),
         vendorId: data.vendor || null,
         imageUrl:
           data.imageUrl ||
           'https://images.unsplash.com/photo-1586075010923-2dd4570fb338?w=500&auto=format&fit=crop',
         description: data.description || '',
-        isCustomPrinting: Boolean(data.isCustomPrinting),
+        isCustomPrinting: Boolean(data.isCustomPrinting || isService),
         isDemo: scope.isDemo,
       },
       include: {
@@ -188,6 +246,13 @@ export async function updateProduct(id: string, data: any, userRole?: string) {
         ? Number(rawMinStock)
         : NaN;
 
+    const isService =
+      data.isService !== undefined ? Boolean(data.isService) : undefined;
+    const rawUnitsPerPack =
+      data.unitsPerPack !== undefined ? Number(data.unitsPerPack) : NaN;
+    const unitsPerPack =
+      !isNaN(rawUnitsPerPack) && rawUnitsPerPack >= 1 ? Math.floor(rawUnitsPerPack) : undefined;
+
     const updated = await prisma.product.update({
       where: { id },
       data: {
@@ -195,11 +260,22 @@ export async function updateProduct(id: string, data: any, userRole?: string) {
         sku: data.sku,
         barcode: data.barcode,
         categoryId: data.category,
-        currentStock: Number(data.currentStock),
-        minStock: Number.isNaN(parsedMinStock) ? undefined : Math.max(0, Math.floor(parsedMinStock)),
+        subCategory:
+          data.subCategory !== undefined ? data.subCategory?.trim() || null : undefined,
+        tags: data.tags !== undefined ? parseTagsInput(data.tags) : undefined,
+        currentStock: isService === true ? 0 : Number(data.currentStock),
+        minStock:
+          isService === true
+            ? 0
+            : Number.isNaN(parsedMinStock)
+              ? undefined
+              : Math.max(0, Math.floor(parsedMinStock)),
         sellingPrice: Number(data.sellingPrice),
         costPrice: Number(data.costPrice),
         unit: data.unit,
+        unitType: data.unitType !== undefined ? data.unitType || 'piece' : undefined,
+        unitsPerPack,
+        isService,
         rackLocation: data.rackLocation,
         vendorId: data.vendor || null,
         imageUrl: data.imageUrl || undefined,

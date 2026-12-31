@@ -165,6 +165,8 @@ export default function QuickSaleForm({
   >(() => (initialProduct ? [{ product: initialProduct, quantity: 1 }] : []));
   const [productQuery, setProductQuery] = useState('');
   const [debouncedProductQuery, setDebouncedProductQuery] = useState('');
+  const [selectedPosCategory, setSelectedPosCategory] = useState('all');
+  const [selectedPosSubCategory, setSelectedPosSubCategory] = useState('all');
   const [showProductDropdown, setShowProductDropdown] = useState(false);
   const [isPartialPayment, setIsPartialPayment] = useState<boolean>(false);
   const [isAdvanceMode, setIsAdvanceMode] = useState<boolean>(false);
@@ -443,12 +445,34 @@ export default function QuickSaleForm({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const posCategories = Array.from(
+    new Set(
+      productOptions
+        .map((p) => (p.categoryName ? p.categoryName.trim() : ''))
+        .filter(Boolean)
+    )
+  ).sort();
+
+  const posSubCategories = Array.from(
+    new Set(
+      productOptions
+        .filter((p) => selectedPosCategory === 'all' || p.categoryName === selectedPosCategory)
+        .map((p) => (p.subCategory ? p.subCategory.trim() : ''))
+        .filter(Boolean)
+    )
+  ).sort();
+
   const filteredProductOptions = productOptions.filter((p) => {
+    if (selectedPosCategory !== 'all' && p.categoryName !== selectedPosCategory) return false;
+    if (selectedPosSubCategory !== 'all' && p.subCategory !== selectedPosSubCategory) return false;
     if (!debouncedProductQuery) return true;
     return (
       p.name.toLowerCase().includes(debouncedProductQuery) ||
       p.sku.toLowerCase().includes(debouncedProductQuery) ||
-      (p.barcode ? p.barcode.toLowerCase().includes(debouncedProductQuery) : false)
+      (p.barcode ? p.barcode.toLowerCase().includes(debouncedProductQuery) : false) ||
+      (p.subCategory ? p.subCategory.toLowerCase().includes(debouncedProductQuery) : false) ||
+      (Array.isArray(p.tags) &&
+        p.tags.some((t) => t.toLowerCase().includes(debouncedProductQuery)))
     );
   });
 
@@ -477,9 +501,10 @@ export default function QuickSaleForm({
       const existing = prev.find((i) => i.product.id === product.id);
       const next = existing
         ? prev.map((i) => {
-            if (i.product.id !== product.id) return i;
-            const maxAllowed = i.product.currentStock > 0 ? i.product.currentStock : i.quantity;
-            return { ...i, quantity: Math.min(maxAllowed, i.quantity + 1) };
+          if (i.product.id !== product.id) return i;
+          if (i.product.isService) return { ...i, quantity: i.quantity + 1 };
+          const maxAllowed = i.product.currentStock > 0 ? i.product.currentStock : i.quantity;
+          return { ...i, quantity: Math.min(maxAllowed, i.quantity + 1) };
           })
         : [...prev, { product, quantity: 1 }];
       syncAmountFromCart(next);
@@ -519,7 +544,7 @@ export default function QuickSaleForm({
   };
 
   const insufficientCartItem = cartItems.find(
-    (item) => item.product.currentStock < item.quantity
+    (item) => !item.product.isService && item.product.currentStock < item.quantity
   );
 
   // Append preset to note input with comma-separation
@@ -1070,6 +1095,82 @@ export default function QuickSaleForm({
               </div>
             </div>
 
+            {/* Mobile-Friendly Category Filter Pills for Fast Rush-Hour POS Lookup */}
+            {posCategories.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPosCategory('all');
+                      setSelectedPosSubCategory('all');
+                      setShowProductDropdown(true);
+                    }}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shrink-0 cursor-pointer ${
+                      selectedPosCategory === 'all'
+                        ? 'bg-slate-900 border-slate-900 text-white'
+                        : 'bg-white border-slate-200 text-slate-600 hover:border-[#00aeef]'
+                    }`}
+                  >
+                    All
+                  </button>
+                  {posCategories.map((catName) => (
+                    <button
+                      key={catName}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPosCategory(catName);
+                        setSelectedPosSubCategory('all');
+                        setShowProductDropdown(true);
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap shrink-0 cursor-pointer ${
+                        selectedPosCategory === catName
+                          ? 'bg-[#00aeef] border-[#00aeef] text-white'
+                          : 'bg-white border-slate-200 text-slate-600 hover:border-[#00aeef]'
+                      }`}
+                    >
+                      {catName}
+                    </button>
+                  ))}
+                </div>
+                {selectedPosCategory !== 'all' && posSubCategories.length > 0 && (
+                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPosSubCategory('all');
+                        setShowProductDropdown(true);
+                      }}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border whitespace-nowrap shrink-0 cursor-pointer ${
+                        selectedPosSubCategory === 'all'
+                          ? 'bg-cyan-100 border-cyan-300 text-cyan-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      All {selectedPosCategory}
+                    </button>
+                    {posSubCategories.map((sub) => (
+                      <button
+                        key={sub}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPosSubCategory(sub);
+                          setShowProductDropdown(true);
+                        }}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border whitespace-nowrap shrink-0 cursor-pointer ${
+                          selectedPosSubCategory === sub
+                            ? 'bg-cyan-100 border-cyan-300 text-cyan-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-500'
+                        }`}
+                      >
+                        {sub}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Search Input ALWAYS visible so user can add multiple products */}
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1099,9 +1200,13 @@ export default function QuickSaleForm({
                     filteredProductOptions.slice(0, 30).map((prod) => {
                       const inCartQty =
                         cartItems.find((i) => i.product.id === prod.id)?.quantity ?? 0;
-                      const outOfStock = prod.currentStock <= 0;
+                      const isService = Boolean(prod.isService);
+                      const outOfStock = !isService && prod.currentStock <= 0;
                       const lowStock =
-                        !outOfStock && prod.minStock > 0 && prod.currentStock <= prod.minStock;
+                        !isService &&
+                        !outOfStock &&
+                        prod.minStock > 0 &&
+                        prod.currentStock <= prod.minStock;
                       return (
                         <button
                           key={prod.id}
@@ -1131,16 +1236,20 @@ export default function QuickSaleForm({
                             </div>
                             <div
                               className={`text-[10px] font-bold ${
-                                outOfStock
-                                  ? 'text-red-600'
-                                  : lowStock
-                                    ? 'text-amber-700'
-                                    : 'text-emerald-700'
+                                isService
+                                  ? 'text-indigo-600'
+                                  : outOfStock
+                                    ? 'text-red-600'
+                                    : lowStock
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
                               }`}
                             >
-                              {outOfStock
-                                ? 'Out of stock'
-                                : `${prod.currentStock} ${prod.unit}`}
+                              {isService
+                                ? 'Service'
+                                : outOfStock
+                                  ? 'Out of stock'
+                                  : `${prod.currentStock} ${prod.unit}`}
                             </div>
                           </div>
                         </button>
@@ -1157,10 +1266,14 @@ export default function QuickSaleForm({
                 {cartItems.map(({ product, quantity: itemQty }) => {
                   const unitPrice = Number(product.sellingPrice) || 0;
                   const lineTotal = unitPrice * itemQty;
-                  const isOut = product.currentStock <= 0;
+                  const isService = Boolean(product.isService);
+                  const isOut = !isService && product.currentStock <= 0;
                   const isLow =
-                    !isOut && product.minStock > 0 && product.currentStock <= product.minStock;
-                  const exceedsStock = product.currentStock < itemQty;
+                    !isService &&
+                    !isOut &&
+                    product.minStock > 0 &&
+                    product.currentStock <= product.minStock;
+                  const exceedsStock = !isService && product.currentStock < itemQty;
                   return (
                     <div
                       key={product.id}
@@ -1176,18 +1289,22 @@ export default function QuickSaleForm({
                           </span>
                           <span
                             className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
-                              isOut || exceedsStock
-                                ? 'bg-red-100 text-red-700 border border-red-200'
-                                : isLow
-                                  ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                                  : 'bg-emerald-100 text-emerald-800'
+                              isService
+                                ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                                : isOut || exceedsStock
+                                  ? 'bg-red-100 text-red-700 border border-red-200'
+                                  : isLow
+                                    ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                                    : 'bg-emerald-100 text-emerald-800'
                             }`}
                           >
-                            {isOut
-                              ? 'Out of stock'
-                              : isLow
-                                ? `Low (${product.currentStock} left)`
-                                : `${product.currentStock} ${product.unit} left`}
+                            {isService
+                              ? 'Service (No stock deducted)'
+                              : isOut
+                                ? 'Out of stock'
+                                : isLow
+                                  ? `Low (${product.currentStock} left)`
+                                  : `${product.currentStock} ${product.unit} left`}
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-600 mt-0.5 font-mono">
@@ -1221,7 +1338,7 @@ export default function QuickSaleForm({
                             onClick={() => handleCartQuantityChange(product.id, itemQty + 1)}
                             disabled={
                               submittingMode !== null ||
-                              (product.currentStock > 0 && itemQty >= product.currentStock)
+                              (!isService && product.currentStock > 0 && itemQty >= product.currentStock)
                             }
                             className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
                             aria-label={`Increase ${product.name} quantity`}

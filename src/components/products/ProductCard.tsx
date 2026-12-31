@@ -45,10 +45,14 @@ export default function ProductCard({
   const minStock = Number.isNaN(rawMinStock) ? 5 : rawMinStock;
   const sellingPrice = (Number(product.sellingPrice) || 0).toFixed(2);
 
+  const isService = Boolean(product.isService);
   let stockBadgeColor = 'bg-[#00aeef] text-white';
   let stockBadgeText = 'In Stock';
 
-  if (stock === 0) {
+  if (isService) {
+    stockBadgeColor = 'bg-indigo-600 text-white';
+    stockBadgeText = 'Service';
+  } else if (stock === 0) {
     stockBadgeColor = 'bg-red-500 text-white';
     stockBadgeText = 'Out of Stock';
   } else if (minStock > 0 && stock <= minStock) {
@@ -106,7 +110,7 @@ export default function ProductCard({
               {stockBadgeText}
             </span>
             <span className="text-sm font-extrabold text-slate-900">
-              {stock} {product.unit || 'units'}
+              {isService ? 'No stock limit' : `${stock} ${product.unitType || product.unit || 'piece'}`}
             </span>
           </div>
 
@@ -137,10 +141,25 @@ export default function ProductCard({
             )}
           </div>
 
-          {/* Category */}
+          {/* Category & Sub-category */}
           <p className="text-xs text-slate-500 pt-1">
             Category: <span className="font-medium">{categoryName}</span>
+            {product.subCategory && (
+              <span className="text-slate-400"> • {product.subCategory}</span>
+            )}
           </p>
+          {Array.isArray(product.tags) && product.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              {product.tags.slice(0, 3).map((tag: string) => (
+                <span
+                  key={tag}
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

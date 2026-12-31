@@ -27,6 +27,13 @@ export interface QuickSaleProductOption {
   currentStock: number;
   minStock: number;
   unit: string;
+  unitType?: string;
+  unitsPerPack?: number;
+  isService?: boolean;
+  categoryId?: string;
+  categoryName?: string | null;
+  subCategory?: string | null;
+  tags?: string[];
 }
 
 export interface QuickSaleCartItemInput {
@@ -83,10 +90,36 @@ export async function getQuickSaleProducts(): Promise<{
         currentStock: true,
         minStock: true,
         unit: true,
+        unitType: true,
+        unitsPerPack: true,
+        isService: true,
+        categoryId: true,
+        subCategory: true,
+        tags: true,
+        category: { select: { name: true } },
       },
       orderBy: { name: 'asc' },
     });
-    return { success: true, products };
+    return {
+      success: true,
+      products: products.map((p) => ({
+        id: p.id,
+        name: p.name,
+        sku: p.sku,
+        barcode: p.barcode,
+        sellingPrice: p.sellingPrice,
+        currentStock: p.currentStock,
+        minStock: p.minStock,
+        unit: p.unit,
+        unitType: p.unitType,
+        unitsPerPack: p.unitsPerPack,
+        isService: p.isService,
+        categoryId: p.categoryId,
+        categoryName: p.category?.name ?? null,
+        subCategory: p.subCategory,
+        tags: p.tags,
+      })),
+    };
   } catch (error) {
     console.error('getQuickSaleProducts error:', error);
     return { success: false, products: [] };
@@ -314,6 +347,7 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
           currentStock: true,
           minStock: true,
           unit: true,
+          isService: true,
         },
       });
       const productById = new Map(products.map((p) => [p.id, p]));
@@ -328,6 +362,16 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
         const product = productById.get(entry.productId);
         if (!product) {
           throw new Error('One of the selected products was not found.');
+        }
+
+        // Service items (isService === true) never decrement stock or fail on stock count
+        if (product.isService) {
+          prepared.push({
+            product,
+            quantity: entry.quantity,
+            remainingStock: product.currentStock,
+          });
+          continue;
         }
 
         const decremented = await tx.product.updateMany({
@@ -399,28 +443,31 @@ export async function createQuickTransaction(data: CreateQuickTransactionInput) 
         },
       });
 
-      const reasonLabel = pendingAmount > 0 ? 'Quick Sale (Partial / Udhar)' : 'Quick Sale';
-      await tx.inventoryLog.createMany({
-        data: prepared.map((p) => ({
-          productId: p.product.id,
-          productName: p.product.name,
-          sku: p.product.sku,
-          type: 'Stock Out',
-          quantity: p.quantity,
-          remaining: p.remainingStock,
-          unitPrice: roundMoney(
-            prepared.length === 1
-              ? totalAmount / p.quantity
-              : Number(p.product.sellingPrice) || 0
-          ),
-          reason: reasonLabel,
-          referenceId: createdTx.id,
-          performedBy: data.performedBy || 'Counter Staff',
-          isDemo: scope.isDemo,
-        })),
-      });
+      const physicalPrepared = prepared.filter((p) => !p.product.isService);
+      if (physicalPrepared.length > 0) {
+        const reasonLabel = pendingAmount > 0 ? 'Quick Sale (Partial / Udhar)' : 'Quick Sale';
+        await tx.inventoryLog.createMany({
+          data: physicalPrepared.map((p) => ({
+            productId: p.product.id,
+            productName: p.product.name,
+            sku: p.product.sku,
+            type: 'Stock Out',
+            quantity: p.quantity,
+            remaining: p.remainingStock,
+            unitPrice: roundMoney(
+              prepared.length === 1
+                ? totalAmount / p.quantity
+                : Number(p.product.sellingPrice) || 0
+            ),
+            reason: reasonLabel,
+            referenceId: createdTx.id,
+            performedBy: data.performedBy || 'Counter Staff',
+            isDemo: scope.isDemo,
+          })),
+        });
+      }
 
-      const updates = prepared.map((p) => ({
+      const updates = physicalPrepared.map((p) => ({
         productId: p.product.id,
         productName: p.product.name,
         sku: p.product.sku,
@@ -609,6 +656,7 @@ export async function adjustAdvanceOrder(input: AdjustAdvanceOrderInput) {
               currentStock: true,
               minStock: true,
               unit: true,
+              isService: true,
             },
           });
           const productById = new Map(products.map((p) => [p.id, p]));
@@ -618,6 +666,7 @@ export async function adjustAdvanceOrder(input: AdjustAdvanceOrderInput) {
             if (!product) {
               throw new Error('One of the selected products was not found.');
             }
+            if (product.isService) continue;
             const dec = await tx.product.updateMany({
               where: {
                 id: product.id,
@@ -872,9 +921,9 @@ export async function voidSale(id: string, userRole?: string) {
       for (const entry of itemsToRestore) {
         const product = await tx.product.findFirst({
           where: { id: entry.productId, ...scope },
-          select: { id: true, name: true, sku: true },
+          select: { id: true, name: true, sku: true, isService: true },
         });
-        if (!product) continue;
+        if (!product || product.isService) continue;
 
         const updatedProduct = await tx.product.update({
           where: { id: product.id },

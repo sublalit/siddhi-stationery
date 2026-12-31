@@ -67,31 +67,34 @@ export async function getDashboardStats(): Promise<IDashboardStats> {
     }
 
     for (const p of products) {
-      const val = (p.currentStock || 0) * (p.sellingPrice || 0);
+      const val = p.isService ? 0 : (p.currentStock || 0) * (p.sellingPrice || 0);
       totalValue += val;
 
       const rawMinStock =
         p.minStock !== null && p.minStock !== undefined ? Number(p.minStock) : NaN;
       const minStock = Number.isNaN(rawMinStock) ? 5 : rawMinStock;
 
-      if (p.currentStock === 0) {
-        outOfStockCount++;
-        lowStockItems.push({
-          _id: p.id,
-          name: p.name,
-          sku: p.sku,
-          currentStock: p.currentStock,
-          minStock,
-        });
-      } else if (minStock > 0 && p.currentStock <= minStock) {
-        lowStockCount++;
-        lowStockItems.push({
-          _id: p.id,
-          name: p.name,
-          sku: p.sku,
-          currentStock: p.currentStock,
-          minStock,
-        });
+      // Exclude service items (isService === true) from low-stock & out-of-stock alerts
+      if (!p.isService) {
+        if (p.currentStock === 0) {
+          outOfStockCount++;
+          lowStockItems.push({
+            _id: p.id,
+            name: p.name,
+            sku: p.sku,
+            currentStock: p.currentStock,
+            minStock,
+          });
+        } else if (minStock > 0 && p.currentStock <= minStock) {
+          lowStockCount++;
+          lowStockItems.push({
+            _id: p.id,
+            name: p.name,
+            sku: p.sku,
+            currentStock: p.currentStock,
+            minStock,
+          });
+        }
       }
 
       if (p.category) {

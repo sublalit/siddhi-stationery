@@ -34,25 +34,32 @@ export default function RecordPurchaseModal({
   const [costPrice, setCostPrice] = useState('0');
   const [supplier, setSupplier] = useState('');
   const [paymentSource, setPaymentSource] = useState<PaymentSourceType>('DRAWER_CASH');
+  const [usePackHelper, setUsePackHelper] = useState(false);
+  const [packsCount, setPacksCount] = useState('1');
+  const [unitsPerPack, setUnitsPerPack] = useState('1');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (product) {
-      setSelectedProductId(product._id || '');
-      setCostPrice(product.costPrice ? String(product.costPrice) : '0');
-    } else if (products.length > 0) {
-      setSelectedProductId(products[0]._id || '');
-      setCostPrice(products[0].costPrice ? String(products[0].costPrice) : '0');
+    const active = product || products[0];
+    if (active) {
+      setSelectedProductId(active._id || '');
+      setCostPrice(active.costPrice ? String(active.costPrice) : '0');
+      setUnitsPerPack(String(Math.max(1, Number(active.unitsPerPack) || 1)));
     }
     if (isOpen) {
       setQuantity('1');
+      setPacksCount('1');
+      setUsePackHelper(false);
       setPaymentSource('DRAWER_CASH');
     }
   }, [product, products, isOpen]);
 
   if (!isOpen) return null;
 
-  const purchaseTotal = Math.max(0, (Number(quantity) || 0) * (Number(costPrice) || 0));
+  const effectiveUnits = usePackHelper
+    ? Math.max(1, (Number(packsCount) || 1) * (Number(unitsPerPack) || 1))
+    : Math.max(0, Number(quantity) || 0);
+  const purchaseTotal = Math.max(0, effectiveUnits * (Number(costPrice) || 0));
   const selectedSourceMeta = getPaymentSourceMeta(paymentSource);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -62,7 +69,7 @@ export default function RecordPurchaseModal({
 
     try {
       setLoading(true);
-      await onSave(targetId, Number(quantity), Number(costPrice), supplier, paymentSource);
+      await onSave(targetId, effectiveUnits, Number(costPrice), supplier, paymentSource);
       onClose();
     } catch (err) {
       console.error(err);
@@ -116,20 +123,64 @@ export default function RecordPurchaseModal({
             </div>
 
             {/* Quantity & Purchase Price Grid */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold text-slate-800 mb-1">Quantity</label>
-                <input
-                  type="number"
-                  min="1"
-                  required
-                  value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/50 focus:outline-none focus:border-[#00aeef]"
-                />
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="font-semibold text-slate-800">Quantity &amp; Price</label>
+                <button
+                  type="button"
+                  onClick={() => setUsePackHelper((prev) => !prev)}
+                  className="text-[11px] font-bold text-[#0284c7] hover:underline cursor-pointer"
+                >
+                  {usePackHelper ? 'Enter loose units directly' : '+ Pack-to-Loose Helper'}
+                </button>
               </div>
+              {usePackHelper ? (
+                <div className="p-2.5 rounded-xl bg-cyan-50/70 border border-cyan-200 space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        Boxes / Packs / Reams
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={packsCount}
+                        onChange={(e) => setPacksCount(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-cyan-300 bg-white font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        Units per Pack
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={unitsPerPack}
+                        onChange={(e) => setUnitsPerPack(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-cyan-300 bg-white font-bold"
+                      />
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-bold text-cyan-900 font-mono">
+                    Adds {effectiveUnits} loose units to stock
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block font-semibold text-slate-800 mb-1">Quantity (loose units)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/50 focus:outline-none focus:border-[#00aeef]"
+                  />
+                </div>
+              )}
               <div>
-                <label className="block font-semibold text-slate-800 mb-1">Purchase Price (₹)</label>
+                <label className="block font-semibold text-slate-800 mb-1">Cost Price per Loose Unit (₹)</label>
                 <input
                   type="number"
                   step="0.01"

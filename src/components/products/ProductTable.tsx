@@ -47,9 +47,13 @@ export default function ProductTable({
               const sellingPrice = (Number(p.sellingPrice) || 0).toFixed(2);
               const costPrice = (Number(p.costPrice) || 0).toFixed(2);
 
+              const isService = Boolean(p.isService);
               let badgeBg = 'bg-[#00aeef] text-white';
               let badgeLabel = 'In Stock';
-              if (stock === 0) {
+              if (isService) {
+                badgeBg = 'bg-indigo-600 text-white';
+                badgeLabel = 'Service';
+              } else if (stock === 0) {
                 badgeBg = 'bg-red-500 text-white';
                 badgeLabel = 'Out of Stock';
               } else if (minStock > 0 && stock <= minStock) {
@@ -79,12 +83,15 @@ export default function ProductTable({
                     <div className="text-[10px] text-slate-400">{p.barcode}</div>
                   </td>
                   <td className="py-3 px-4 font-medium text-slate-700">
-                    {p.category?.name || 'Paper Products'}
+                    <div>{p.category?.name || 'Paper Products'}</div>
+                    {p.subCategory && (
+                      <div className="text-[10px] text-slate-400">{p.subCategory}</div>
+                    )}
                   </td>
                   <td className="py-3 px-4 font-mono text-slate-500">{p.rackLocation || 'A1-B1'}</td>
                   <td className="py-3 px-4">
                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeBg}`}>
-                      {stock} {p.unit || 'units'} ({badgeLabel})
+                      {isService ? 'Service (No Stock)' : `${stock} ${p.unitType || p.unit || 'piece'} (${badgeLabel})`}
                     </span>
                   </td>
                   <td className="py-3 px-4 font-bold text-[#00aeef]">

@@ -37,6 +37,7 @@ export async function syncLowStockNeedItems(
           name: true,
           currentStock: true,
           minStock: true,
+          isService: true,
           unit: true,
           category: { select: { name: true } },
           vendor: { select: { name: true } },
@@ -87,13 +88,24 @@ export async function syncLowStockNeedItems(
     const toResolveIds: string[] = [];
 
     for (const product of products) {
+      const existingActive = activeByProductId.get(product.id) ?? [];
+
+      // Service items (print/photocopy/digital) are never tracked for stock or low-stock alerts
+      if (product.isService) {
+        for (const existing of existingActive) {
+          if (existing.source === 'LOW_STOCK') {
+            toResolveIds.push(existing.id);
+          }
+        }
+        continue;
+      }
+
       const stock = Number(product.currentStock ?? 0);
       const rawThreshold =
         product.minStock !== null && product.minStock !== undefined
           ? Number(product.minStock)
           : NaN;
       const threshold = Number.isNaN(rawThreshold) ? 5 : rawThreshold;
-      const existingActive = activeByProductId.get(product.id) ?? [];
 
       // Treat minStock === 0 as low-stock alert disabled (only flag if stock < 0)
       const isBelowThreshold = threshold > 0 ? stock <= threshold : stock < 0;

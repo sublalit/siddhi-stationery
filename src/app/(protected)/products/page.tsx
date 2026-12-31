@@ -50,6 +50,8 @@ function ProductsContent() {
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [search, setSearch] = useState(initialSearchParam);
   const [selectedCategory, setSelectedCategory] = useState(initialCatParam);
+  const [selectedSubCategory, setSelectedSubCategory] = useState('all');
+  const [selectedTag, setSelectedTag] = useState('all');
   const [selectedVendor, setSelectedVendor] = useState(initialVendorParam);
   const [selectedStock, setSelectedStock] = useState(initialStockParam);
 
@@ -75,6 +77,13 @@ function ProductsContent() {
         ? Number(prod.minStock)
         : 5,
     unit: prod.unit || 'units',
+    unitType: prod.unitType || 'piece',
+    unitsPerPack: Math.max(1, Number(prod.unitsPerPack) || 1),
+    isService: Boolean(prod.isService),
+    categoryId: prod.categoryId || prod.category?._id || prod.category?.id,
+    categoryName: prod.category?.name ?? null,
+    subCategory: prod.subCategory ?? null,
+    tags: Array.isArray(prod.tags) ? prod.tags : [],
   });
 
   useEffect(() => {
@@ -87,7 +96,14 @@ function ProductsContent() {
   const fetchProductData = async () => {
     try {
       setLoading(true);
-      const data = await getProducts(search, selectedCategory, selectedStock, selectedVendor);
+      const data = await getProducts(
+        search,
+        selectedCategory,
+        selectedStock,
+        selectedVendor,
+        selectedSubCategory,
+        selectedTag
+      );
       setProducts(data);
     } catch (err) {
       console.error('Failed to fetch products:', err);
@@ -117,7 +133,21 @@ function ProductsContent() {
       fetchProductData();
     }, 200);
     return () => clearTimeout(timer);
-  }, [search, selectedCategory, selectedVendor, selectedStock]);
+  }, [search, selectedCategory, selectedSubCategory, selectedTag, selectedVendor, selectedStock]);
+
+  const availableSubCategories = Array.from(
+    new Set(
+      products
+        .map((p) => (p.subCategory ? String(p.subCategory).trim() : ''))
+        .filter(Boolean)
+    )
+  ).sort();
+
+  const availableTags = Array.from(
+    new Set(
+      products.flatMap((p) => (Array.isArray(p.tags) ? p.tags.map((t: string) => String(t).trim()).filter(Boolean) : []))
+    )
+  ).sort();
 
   const handleSaveProduct = async (formData: any) => {
     if (editingProduct) {
@@ -200,6 +230,44 @@ function ProductsContent() {
         )}
       </div>
 
+      {/* Mobile-Friendly Category Filter Pills */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedCategory('all');
+            setSelectedSubCategory('all');
+          }}
+          className={`px-3 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+            selectedCategory === 'all'
+              ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+              : 'bg-white border-slate-200 text-slate-700 hover:border-[#00aeef] hover:text-[#0284c7]'
+          }`}
+        >
+          All Categories
+        </button>
+        {categories.map((c) => {
+          const active = selectedCategory === c._id;
+          return (
+            <button
+              key={c._id}
+              type="button"
+              onClick={() => {
+                setSelectedCategory(c._id);
+                setSelectedSubCategory('all');
+              }}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                active
+                  ? 'bg-[#00aeef] border-[#00aeef] text-white shadow-xs'
+                  : 'bg-white border-slate-200 text-slate-700 hover:border-[#00aeef] hover:text-[#0284c7]'
+              }`}
+            >
+              {c.name}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Filter Bar */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs flex flex-col md:flex-row items-center justify-between gap-3">
         {/* Search */}
@@ -207,18 +275,21 @@ function ProductsContent() {
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search products, SKU, or barcode..."
+            placeholder="Search products, SKU, sub-category, tag..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#00aeef] bg-slate-50/50"
           />
         </div>
 
-        {/* Category, Vendor & Stock Dropdowns */}
+        {/* Category, Sub-Category, Tag, Vendor & Stock Dropdowns */}
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           <select
             value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
+            onChange={(e) => {
+              setSelectedCategory(e.target.value);
+              setSelectedSubCategory('all');
+            }}
             className="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-700 font-medium focus:outline-none focus:border-[#00aeef]"
           >
             <option value="all">All Categories</option>
@@ -228,6 +299,36 @@ function ProductsContent() {
               </option>
             ))}
           </select>
+
+          {availableSubCategories.length > 0 && (
+            <select
+              value={selectedSubCategory}
+              onChange={(e) => setSelectedSubCategory(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-700 font-medium focus:outline-none focus:border-[#00aeef]"
+            >
+              <option value="all">All Sub-Categories</option>
+              {availableSubCategories.map((sub) => (
+                <option key={sub} value={sub}>
+                  {sub}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {availableTags.length > 0 && (
+            <select
+              value={selectedTag}
+              onChange={(e) => setSelectedTag(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-700 font-medium focus:outline-none focus:border-[#00aeef]"
+            >
+              <option value="all">All Tags</option>
+              {availableTags.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             value={selectedVendor}
@@ -248,6 +349,7 @@ function ProductsContent() {
             className="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-700 syntax-bold focus:outline-none focus:border-[#00aeef] font-bold text-[#00aeef]"
           >
             <option value="all">All Stock</option>
+            <option value="services">Services (No Stock)</option>
             <option value="in-stock">In Stock (&gt; 5)</option>
             <option value="low-stock">Low Stock (≤ 5)</option>
             <option value="out-of-stock">Out of Stock (0)</option>
@@ -299,6 +401,8 @@ function ProductsContent() {
               setSearch('');
               setSelectedStock('all');
               setSelectedCategory('all');
+              setSelectedSubCategory('all');
+              setSelectedTag('all');
               setSelectedVendor('all');
             }}
             className="mt-4 px-4 py-2 bg-[#00aeef] text-white text-xs font-bold rounded-xl shadow-xs"

@@ -150,12 +150,25 @@ export async function POST(req: Request) {
         sku: formData.get('sku') as string,
         barcode: formData.get('barcode') as string,
         categoryId: (formData.get('categoryId') || formData.get('category')) as string,
-        currentStock: Number(formData.get('currentStock')) || 0,
-        minStock: Number.isNaN(parsedMinStock) ? 5 : Math.max(0, Math.floor(parsedMinStock)),
+        subCategory: (formData.get('subCategory') as string)?.trim() || null,
+        tags: String(formData.get('tags') || '')
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        currentStock: formData.get('isService') === 'true' ? 0 : Number(formData.get('currentStock')) || 0,
+        minStock:
+          formData.get('isService') === 'true'
+            ? 0
+            : Number.isNaN(parsedMinStock)
+              ? 5
+              : Math.max(0, Math.floor(parsedMinStock)),
         maxStock: Number(formData.get('maxStock')) || 500,
         sellingPrice: Number(formData.get('sellingPrice')) || 0,
         costPrice: Number(formData.get('costPrice')) || 0,
         unit: (formData.get('unit') as string) || 'units',
+        unitType: (formData.get('unitType') as string) || 'piece',
+        unitsPerPack: Math.max(1, Math.floor(Number(formData.get('unitsPerPack')) || 1)),
+        isService: formData.get('isService') === 'true',
         rackLocation: (formData.get('rackLocation') as string) || 'A1-B1-S1',
         vendorId: (formData.get('vendorId') || formData.get('vendor')) as string || null,
         description: (formData.get('description') as string) || '',
@@ -167,17 +180,33 @@ export async function POST(req: Request) {
         body.minStock !== null && body.minStock !== undefined && String(body.minStock).trim() !== ''
           ? Number(body.minStock)
           : NaN;
+      const isService = Boolean(body.isService);
+      const parsedTags = Array.isArray(body.tags)
+        ? body.tags.map((t: unknown) => String(t).trim()).filter(Boolean)
+        : String(body.tags || '')
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean);
       productData = {
         name: body.name,
         sku: body.sku,
         barcode: body.barcode,
         categoryId: body.categoryId || body.category,
-        currentStock: Number(body.currentStock) || 0,
-        minStock: Number.isNaN(parsedMinStock) ? 5 : Math.max(0, Math.floor(parsedMinStock)),
+        subCategory: body.subCategory?.trim() || null,
+        tags: parsedTags,
+        currentStock: isService ? 0 : Number(body.currentStock) || 0,
+        minStock: isService
+          ? 0
+          : Number.isNaN(parsedMinStock)
+            ? 5
+            : Math.max(0, Math.floor(parsedMinStock)),
         maxStock: Number(body.maxStock) || 500,
         sellingPrice: Number(body.sellingPrice) || 0,
         costPrice: Number(body.costPrice) || 0,
         unit: body.unit || 'units',
+        unitType: body.unitType || 'piece',
+        unitsPerPack: Math.max(1, Math.floor(Number(body.unitsPerPack) || 1)),
+        isService,
         rackLocation: body.rackLocation || 'A1-B1-S1',
         vendorId: body.vendorId || body.vendor || null,
         description: body.description || '',
@@ -213,12 +242,17 @@ export async function POST(req: Request) {
         sku: productData.sku,
         barcode: generatedBarcode,
         categoryId: productData.categoryId,
+        subCategory: productData.subCategory,
+        tags: productData.tags,
         currentStock: productData.currentStock,
         minStock: productData.minStock,
         maxStock: productData.maxStock,
         sellingPrice: productData.sellingPrice,
         costPrice: productData.costPrice,
         unit: productData.unit,
+        unitType: productData.unitType,
+        unitsPerPack: productData.unitsPerPack,
+        isService: productData.isService,
         rackLocation: productData.rackLocation,
         vendorId: productData.vendorId,
         imageUrl: finalImageUrl,

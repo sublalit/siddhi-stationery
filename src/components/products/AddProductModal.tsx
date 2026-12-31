@@ -27,17 +27,24 @@ export default function AddProductModal({
     sku: '',
     barcode: '',
     category: '',
+    subCategory: '',
+    tags: '',
     vendor: '',
     currentStock: '0',
     minStock: '5',
     sellingPrice: '',
     costPrice: '',
     unit: 'units',
+    unitType: 'piece',
+    unitsPerPack: '1',
+    isService: false,
     rackLocation: 'A1-B1-S1',
     imageUrl: '',
     description: '',
     isCustomPrinting: false,
   });
+  const [packCountInput, setPackCountInput] = useState('');
+  const [showPackHelper, setShowPackHelper] = useState(false);
   const [loading, setLoading] = useState(false);
   const isMounted = useSyncExternalStore(
     emptySubscribe,
@@ -58,12 +65,17 @@ export default function AddProductModal({
         sku: initialData.sku || '',
         barcode: initialData.barcode || '',
         category: initialData.category?._id || initialData.category || '',
+        subCategory: initialData.subCategory || '',
+        tags: Array.isArray(initialData.tags) ? initialData.tags.join(', ') : (initialData.tags || ''),
         vendor: initialData.vendor?._id || initialData.vendor || '',
         currentStock: String(initialData.currentStock ?? 0),
         minStock: String(initialData.minStock ?? 5),
         sellingPrice: String(initialData.sellingPrice || ''),
         costPrice: String(initialData.costPrice || ''),
         unit: initialData.unit || 'units',
+        unitType: initialData.unitType || 'piece',
+        unitsPerPack: String(initialData.unitsPerPack ?? 1),
+        isService: Boolean(initialData.isService),
         rackLocation: initialData.rackLocation || 'A1-B1-S1',
         imageUrl: initialData.imageUrl || '',
         description: initialData.description || '',
@@ -75,18 +87,25 @@ export default function AddProductModal({
         sku: `PPR-${Math.floor(100 + Math.random() * 900)}`,
         barcode: `890123${Math.floor(100000 + Math.random() * 900000)}`,
         category: categories[0]?._id || '',
+        subCategory: '',
+        tags: '',
         vendor: vendors[0]?._id || '',
-        currentStock: '50',
-        minStock: '10',
-        sellingPrice: '100',
-        costPrice: '70',
-        unit: 'units',
+        currentStock: '0',
+        minStock: '5',
+        sellingPrice: '10',
+        costPrice: '7',
+        unit: 'pcs',
+        unitType: 'piece',
+        unitsPerPack: '1',
+        isService: false,
         rackLocation: 'A1-B1-S1',
         imageUrl: '',
         description: '',
         isCustomPrinting: false,
       });
     }
+    setPackCountInput('');
+    setShowPackHelper(false);
     setImageFile(null);
     setPreviewUrl('');
     setUploadError('');
@@ -247,6 +266,55 @@ export default function AddProductModal({
             </div>
           </div>
 
+          {/* Sub-category & Tags */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Sub-Category</label>
+              <input
+                type="text"
+                value={formData.subCategory}
+                onChange={(e) => setFormData({ ...formData, subCategory: e.target.value })}
+                placeholder="e.g. Pens & Pencils, Print & Copy"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tags (comma-separated)</label>
+              <input
+                type="text"
+                value={formData.tags}
+                onChange={(e) => setFormData({ ...formData, tags: e.target.value })}
+                placeholder="e.g. Classmate, Doms, ₹10 MRP"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
+              />
+            </div>
+          </div>
+
+          {/* Service Item Toggle */}
+          <label className="flex items-center justify-between gap-3 p-3 rounded-xl border border-indigo-200 bg-indigo-50/50 cursor-pointer">
+            <div>
+              <span className="font-bold text-indigo-950 block">
+                Service Item (No Stock Tracking)
+              </span>
+              <span className="text-[11px] text-indigo-700">
+                Enable for Printout, Photocopy, Lamination, Binding, or Online Services. Excluded from low-stock alerts &amp; Need List.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={formData.isService}
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  isService: e.target.checked,
+                  currentStock: e.target.checked ? '0' : formData.currentStock,
+                  minStock: e.target.checked ? '0' : formData.minStock || '5',
+                })
+              }
+              className="w-4 h-4 accent-indigo-600 shrink-0"
+            />
+          </label>
+
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Selling Price (₹) *</label>
@@ -260,11 +328,13 @@ export default function AddProductModal({
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Cost Price (₹) *</label>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Cost Price (₹) {formData.isService ? '(Opt.)' : '*'}
+              </label>
               <input
                 type="number"
                 step="0.01"
-                required
+                required={!formData.isService}
                 value={formData.costPrice}
                 onChange={(e) => setFormData({ ...formData, costPrice: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
@@ -273,50 +343,107 @@ export default function AddProductModal({
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Unit Type</label>
               <select
-                value={formData.unit}
-                onChange={(e) => setFormData({ ...formData, unit: e.target.value })}
+                value={formData.unitType}
+                onChange={(e) =>
+                  setFormData({ ...formData, unitType: e.target.value, unit: e.target.value })
+                }
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
               >
+                <option value="piece">piece</option>
+                <option value="sheet">sheet</option>
+                <option value="packet">packet</option>
+                <option value="box">box</option>
+                <option value="set">set</option>
+                <option value="ream">ream</option>
+                <option value="roll">roll</option>
                 <option value="units">units</option>
-                <option value="reams">reams</option>
-                <option value="packs">packs</option>
-                <option value="boxes">boxes</option>
-                <option value="sets">sets</option>
               </select>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Initial Stock</label>
-              <input
-                type="number"
-                value={formData.currentStock}
-                onChange={(e) => setFormData({ ...formData, currentStock: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
-              />
+          {!formData.isService && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Stock Qty</label>
+                  <input
+                    type="number"
+                    value={formData.currentStock}
+                    onChange={(e) => setFormData({ ...formData, currentStock: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Min Threshold</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={formData.minStock}
+                    onChange={(e) => setFormData({ ...formData, minStock: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Units / Pack</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={formData.unitsPerPack}
+                    onChange={(e) => setFormData({ ...formData, unitsPerPack: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Rack Location</label>
+                  <input
+                    type="text"
+                    value={formData.rackLocation}
+                    onChange={(e) => setFormData({ ...formData, rackLocation: e.target.value })}
+                    placeholder="A1-B1-S1"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
+                  />
+                </div>
+              </div>
+
+              {/* Optional Pack-to-Loose Stock Helper */}
+              <div className="rounded-xl border border-cyan-200 bg-cyan-50/50 p-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPackHelper((prev) => !prev)}
+                  className="text-[11px] font-bold text-[#0284c7] hover:underline cursor-pointer"
+                >
+                  {showPackHelper ? '− Hide' : '+'} Pack-to-Loose Stock Helper (e.g. 2 boxes × 20 pcs = 40 loose units)
+                </button>
+                {showPackHelper && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="number"
+                      min="1"
+                      placeholder="Packs/Boxes"
+                      value={packCountInput}
+                      onChange={(e) => {
+                        const packs = e.target.value;
+                        setPackCountInput(packs);
+                        const pNum = parseInt(packs, 10);
+                        const uNum = Math.max(1, parseInt(formData.unitsPerPack, 10) || 1);
+                        if (!isNaN(pNum) && pNum > 0) {
+                          setFormData((prev) => ({
+                            ...prev,
+                            currentStock: String(pNum * uNum),
+                          }));
+                        }
+                      }}
+                      className="w-28 px-2.5 py-1.5 rounded-lg border border-cyan-300 bg-white text-xs font-bold"
+                    />
+                    <span className="text-slate-500 font-bold">× {Math.max(1, parseInt(formData.unitsPerPack, 10) || 1)} / pack</span>
+                    <span className="font-mono font-extrabold text-cyan-900">
+                      = {(Math.max(0, parseInt(packCountInput, 10) || 0) * Math.max(1, parseInt(formData.unitsPerPack, 10) || 1))} loose {formData.unitType}s
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Min Threshold</label>
-              <input
-                type="number"
-                min="0"
-                value={formData.minStock}
-                onChange={(e) => setFormData({ ...formData, minStock: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Rack Location</label>
-              <input
-                type="text"
-                value={formData.rackLocation}
-                onChange={(e) => setFormData({ ...formData, rackLocation: e.target.value })}
-                placeholder="A1-B1-S1"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-[#00aeef]"
-              />
-            </div>
-          </div>
+          )}
 
           <div>
             <label
